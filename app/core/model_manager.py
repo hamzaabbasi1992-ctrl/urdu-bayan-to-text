@@ -1,0 +1,104 @@
+"""Resolves a model name/settings into a loaded, cached faster_whisper.WhisperModel.
+
+Loading a large-v3 class model can take a while, so the manager keeps the
+most recently loaded model in memory and only reloads when the requested
+model name or compute settings actually change (e.g. switching files in a
+batch never triggers a reload).
+
+For the seven models this app ships with, `resolve_model_id` always returns
+an id that is already in CTranslate2 format, so the direct load path is all
+that is normally exercised. The conversion fallback exists purely so a user
+who later points Settings at an arbitrary, unconverted Hugging Face
+transformers repo isn't stuck - it is not on the default code path and only
+imports `ctranslate2`'s converter (and, transitively, `transformers`/`torch`)
+when actually needed.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+
+from faster_whisper import WhisperModel
+
+from app.core.model_registry import resolve_model_id
+from app.core.paths import model_cache_dir
+
+_LOGGER = logging.getLogger("urdu_bayan_transcriber.model_manager")
+
+
+class ModelLoadError(RuntimeError):
+    """Raised when a model cannot be loaded or converted."""
+
+
+class ModelManager:
+    """Thread-safe cache of a single loaded WhisperModel."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cached_key: tuple[str, str, int] | None = None
+        self._cached_model: WhisperModel | None = None
+
+    def get_model(self, model_name: str, compute_type: str, threads: int) -> WhisperModel:
+        key = (model_name, compute_type, threads)
+        with self._lock:
+            if self._cached_model is not None and self._cached_key == key:
+                return self._cached_model
+
+            model = self._load(model_name, compute_type, threads)
+            self._cached_model = model
+            self._cached_key = key
+            return model
+
+    def _load(self, model_name: str, compute_type: str, threads: int) -> WhisperModel:
+        repo_id = resolve_model_id(model_name)
+        try:
+            _LOGGER.info("Loading model %r (compute_type=%s, threads=%d)", repo_id, compute_type, threads)
+            return WhisperModel(
+                repo_id,
+                device="cpu",
+                compute_type=compute_type,
+                cpu_threads=threads,
+                download_root=str(model_cache_dir()),
+            )
+        except Exception as direct_load_error:  # noqa: BLE001 - broad: many failure modes mean "not CT2"
+            _LOGGER.warning(
+                "Direct load of %r failed (%s); attempting on-the-fly CTranslate2 conversion",
+                repo_id,
+                direct_load_error,
+            )
+            try:
+                converted_dir = self._convert_transformers_model(repo_id)
+            except Exception as conversion_error:  # noqa: BLE001
+                # Both error messages matter here: the fallback failing (e.g.
+                # a missing optional dependency) is often a completely
+                # different problem than why the direct load failed (e.g. no
+                # network, out of memory, a bad repo id) - showing only one
+                # would send the user chasing the wrong cause.
+                raise ModelLoadError(
+                    f"Could not load model '{repo_id}'.\n"
+                    f"Direct load failed: {direct_load_error}\n"
+                    f"Fallback CTranslate2 conversion also failed: {conversion_error}"
+                ) from conversion_error
+
+            return WhisperModel(
+                str(converted_dir),
+                device="cpu",
+                compute_type=compute_type,
+                cpu_threads=threads,
+            )
+
+    @staticmethod
+    def _convert_transformers_model(repo_id: str):
+        """Convert a HF transformers Whisper checkpoint to a local CTranslate2 model."""
+        from ctranslate2.converters import TransformersConverter  # lazy: optional heavy deps
+
+        safe_name = repo_id.replace("/", "__")
+        output_dir = model_cache_dir() / f"{safe_name}-ct2-int8"
+        if output_dir.exists() and any(output_dir.iterdir()):
+            return output_dir
+
+        _LOGGER.info("Converting %r to CTranslate2 int8 at %s (one-time, may take a while)", repo_id, output_dir)
+        converter = TransformersConverter(repo_id)
+        converter.convert(str(output_dir), quantization="int8")
+        return output_dir

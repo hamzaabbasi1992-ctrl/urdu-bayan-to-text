@@ -1,0 +1,282 @@
+"""Settings dialog: every configurable Whisper parameter, split into a Basic
+tab (what most users need) and an Advanced tab (full parameter control).
+
+Task is intentionally not exposed here - it stays fixed at "transcribe" so
+the app can never be pointed at Whisper's translate mode.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.core.config import Settings
+from app.core.model_registry import SUPPORTED_MODELS
+
+_COMPUTE_TYPES = ["int8", "int8_float16", "int16", "float16", "float32"]
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, settings: Settings, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Settings")
+        self.setMinimumWidth(480)
+        self.resize(480, 640)  # tall enough for most fields, but never taller than most laptop screens
+
+        tabs = QTabWidget()
+        tabs.addTab(self._scrollable(self._build_basic_tab(settings)), "Basic")
+        tabs.addTab(self._scrollable(self._build_advanced_tab(settings)), "Advanced")
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(tabs)
+        layout.addWidget(buttons)
+
+    # --- Basic tab -----------------------------------------------------------
+    def _build_basic_tab(self, settings: Settings) -> QWidget:
+        self._model_box = QComboBox()
+        self._model_box.setEditable(True)  # allows typing any Hugging Face model id
+        self._model_box.addItems(list(SUPPORTED_MODELS))
+        self._model_box.setCurrentText(settings.model_name)
+
+        self._output_edit = QLineEdit(settings.output_folder)
+        browse_btn = QPushButton("Browse…")
+        browse_btn.clicked.connect(self._browse_output_folder)
+        output_row = QHBoxLayout()
+        output_row.addWidget(self._output_edit, 1)
+        output_row.addWidget(browse_btn)
+
+        self._language_edit = QLineEdit(settings.language)
+
+        self._vad_check = QCheckBox("Enable voice activity detection (VAD)")
+        self._vad_check.setChecked(settings.vad_filter)
+
+        self._preprocess_check = QCheckBox("Preprocess audio (loudness normalization + high-pass filter)")
+        self._preprocess_check.setChecked(settings.enable_audio_preprocessing)
+        self._preprocess_check.setToolTip(
+            "Experimental - off by default. May help with quiet/uneven recordings, but hasn't been\n"
+            "measured against a reference transcript for your specific audio. Try it and compare."
+        )
+
+        self._beam_spin = QSpinBox()
+        self._beam_spin.setRange(1, 20)
+        self._beam_spin.setValue(settings.beam_size)
+
+        self._best_of_spin = QSpinBox()
+        self._best_of_spin.setRange(1, 20)
+        self._best_of_spin.setValue(settings.best_of)
+
+        self._temperature_spin = QDoubleSpinBox()
+        self._temperature_spin.setRange(0.0, 1.0)
+        self._temperature_spin.setSingleStep(0.1)
+        self._temperature_spin.setValue(settings.temperature)
+
+        self._threads_spin = QSpinBox()
+        self._threads_spin.setRange(1, 64)
+        self._threads_spin.setValue(settings.threads)
+
+        self._compute_type_box = QComboBox()
+        self._compute_type_box.addItems(_COMPUTE_TYPES)
+        self._compute_type_box.setCurrentText(settings.compute_type)
+
+        form = QFormLayout()
+        form.addRow("Model (or a Hugging Face model id)", self._model_box)
+        form.addRow("Output folder", output_row)
+        form.addRow("Language", self._language_edit)
+        form.addRow(self._vad_check)
+        form.addRow(self._preprocess_check)
+        form.addRow("Beam size", self._beam_spin)
+        form.addRow("Best of", self._best_of_spin)
+        form.addRow("Temperature", self._temperature_spin)
+        form.addRow("CPU threads", self._threads_spin)
+        form.addRow("Compute type", self._compute_type_box)
+
+        widget = QWidget()
+        widget.setLayout(form)
+        return widget
+
+    # --- Advanced tab --------------------------------------------------------
+    def _build_advanced_tab(self, settings: Settings) -> QWidget:
+        self._condition_check = QCheckBox("Condition on previous text")
+        self._condition_check.setChecked(settings.condition_on_previous_text)
+
+        self._word_ts_check = QCheckBox("Word-level timestamps")
+        self._word_ts_check.setChecked(settings.word_timestamps)
+
+        self._patience_spin = QDoubleSpinBox()
+        self._patience_spin.setRange(0.1, 10.0)
+        self._patience_spin.setSingleStep(0.1)
+        self._patience_spin.setValue(settings.patience)
+
+        self._length_penalty_spin = QDoubleSpinBox()
+        self._length_penalty_spin.setRange(0.1, 5.0)
+        self._length_penalty_spin.setSingleStep(0.1)
+        self._length_penalty_spin.setValue(settings.length_penalty)
+
+        self._no_speech_spin = QDoubleSpinBox()
+        self._no_speech_spin.setRange(0.0, 1.0)
+        self._no_speech_spin.setSingleStep(0.05)
+        self._no_speech_spin.setValue(settings.no_speech_threshold)
+
+        self._compression_ratio_spin = QDoubleSpinBox()
+        self._compression_ratio_spin.setRange(0.5, 10.0)
+        self._compression_ratio_spin.setSingleStep(0.1)
+        self._compression_ratio_spin.setValue(settings.compression_ratio_threshold)
+
+        self._log_prob_spin = QDoubleSpinBox()
+        self._log_prob_spin.setRange(-10.0, 0.0)
+        self._log_prob_spin.setSingleStep(0.1)
+        self._log_prob_spin.setValue(settings.log_prob_threshold)
+
+        self._hallucination_spin = QDoubleSpinBox()
+        self._hallucination_spin.setRange(0.0, 30.0)
+        self._hallucination_spin.setSingleStep(0.5)
+        self._hallucination_spin.setValue(settings.hallucination_silence_threshold)
+        self._hallucination_spin.setToolTip("0 = disabled")
+
+        self._no_repeat_ngram_spin = QSpinBox()
+        self._no_repeat_ngram_spin.setRange(0, 20)
+        self._no_repeat_ngram_spin.setValue(settings.no_repeat_ngram_size)
+        self._no_repeat_ngram_spin.setToolTip(
+            "0 = disabled. Blocks a repeated phrase loop of this many tokens or longer.\n"
+            "Leave at 0 unless you're seeing stuck repetition - a low value can also\n"
+            "suppress genuine repetition (e.g. dhikr like \"سبحان اللہ سبحان اللہ\")."
+        )
+
+        self._repetition_penalty_spin = QDoubleSpinBox()
+        self._repetition_penalty_spin.setRange(1.0, 2.0)
+        self._repetition_penalty_spin.setSingleStep(0.05)
+        self._repetition_penalty_spin.setValue(settings.repetition_penalty)
+        self._repetition_penalty_spin.setToolTip(
+            "1.0 = disabled. Higher values discourage repeated words generally - same\n"
+            "genuine-repetition caveat as the setting above."
+        )
+
+        self._initial_prompt_edit = QPlainTextEdit(settings.initial_prompt)
+        self._initial_prompt_edit.setPlaceholderText("Optional free-text hint for the model (not shown in output).")
+        self._initial_prompt_edit.setFixedHeight(50)
+
+        self._islamic_terms_edit = QPlainTextEdit(settings.islamic_terms)
+        self._islamic_terms_edit.setFixedHeight(70)
+        terms_note = QLabel(
+            "Recognition hints only (fed into Whisper's initial prompt) - never rewrites the transcript."
+        )
+        terms_note.setWordWrap(True)
+
+        self._vad_threshold_spin = QDoubleSpinBox()
+        self._vad_threshold_spin.setRange(0.0, 1.0)
+        self._vad_threshold_spin.setSingleStep(0.05)
+        self._vad_threshold_spin.setValue(settings.vad_threshold)
+        self._vad_threshold_spin.setToolTip("Higher = stricter about what counts as speech (may drop soft/quiet speech).")
+
+        self._vad_min_silence_spin = QSpinBox()
+        self._vad_min_silence_spin.setRange(0, 10000)
+        self._vad_min_silence_spin.setSingleStep(100)
+        self._vad_min_silence_spin.setValue(settings.vad_min_silence_duration_ms)
+        self._vad_min_silence_spin.setToolTip("How long a pause must be before it's treated as a break between segments.")
+
+        self._vad_speech_pad_spin = QSpinBox()
+        self._vad_speech_pad_spin.setRange(0, 5000)
+        self._vad_speech_pad_spin.setSingleStep(50)
+        self._vad_speech_pad_spin.setValue(settings.vad_speech_pad_ms)
+        self._vad_speech_pad_spin.setToolTip("Padding added around detected speech, so words at the edges aren't clipped.")
+
+        self._vad_max_speech_spin = QDoubleSpinBox()
+        self._vad_max_speech_spin.setRange(0.0, 600.0)
+        self._vad_max_speech_spin.setSingleStep(5.0)
+        self._vad_max_speech_spin.setValue(settings.vad_max_speech_duration_s)
+        self._vad_max_speech_spin.setToolTip("0 = unlimited. Caps how long one continuous speech chunk can run before a forced split.")
+
+        vad_note = QLabel("VAD (voice activity detection) fine-tuning - left at faster-whisper's own defaults unless you change them.")
+        vad_note.setWordWrap(True)
+
+        form = QFormLayout()
+        form.addRow(self._condition_check)
+        form.addRow(self._word_ts_check)
+        form.addRow("Patience", self._patience_spin)
+        form.addRow("Length penalty", self._length_penalty_spin)
+        form.addRow("No speech threshold", self._no_speech_spin)
+        form.addRow("Compression ratio threshold", self._compression_ratio_spin)
+        form.addRow("Log probability threshold", self._log_prob_spin)
+        form.addRow("Hallucination silence threshold (s)", self._hallucination_spin)
+        form.addRow("No-repeat n-gram size", self._no_repeat_ngram_spin)
+        form.addRow("Repetition penalty", self._repetition_penalty_spin)
+        form.addRow("Initial prompt", self._initial_prompt_edit)
+        form.addRow("Islamic terms dictionary", self._islamic_terms_edit)
+        form.addRow(terms_note)
+        form.addRow(vad_note)
+        form.addRow("VAD speech threshold", self._vad_threshold_spin)
+        form.addRow("VAD min silence (ms)", self._vad_min_silence_spin)
+        form.addRow("VAD speech padding (ms)", self._vad_speech_pad_spin)
+        form.addRow("VAD max chunk length (s)", self._vad_max_speech_spin)
+
+        widget = QWidget()
+        widget.setLayout(form)
+        return widget
+
+    @staticmethod
+    def _scrollable(widget: QWidget) -> QScrollArea:
+        """Wrap a tab's content so it's usable on shorter laptop screens -
+        the Advanced tab alone has well over a dozen fields, which doesn't
+        reliably fit a fixed-height dialog without this.
+        """
+        area = QScrollArea()
+        area.setWidget(widget)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        return area
+
+    def _browse_output_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Select output folder", self._output_edit.text())
+        if folder:
+            self._output_edit.setText(folder)
+
+    def apply_to(self, settings: Settings) -> None:
+        settings.model_name = self._model_box.currentText().strip()
+        settings.output_folder = self._output_edit.text()
+        settings.language = self._language_edit.text().strip() or "ur"
+        settings.vad_filter = self._vad_check.isChecked()
+        settings.enable_audio_preprocessing = self._preprocess_check.isChecked()
+        settings.beam_size = self._beam_spin.value()
+        settings.best_of = self._best_of_spin.value()
+        settings.temperature = self._temperature_spin.value()
+        settings.threads = self._threads_spin.value()
+        settings.compute_type = self._compute_type_box.currentText()
+
+        settings.condition_on_previous_text = self._condition_check.isChecked()
+        settings.word_timestamps = self._word_ts_check.isChecked()
+        settings.patience = self._patience_spin.value()
+        settings.length_penalty = self._length_penalty_spin.value()
+        settings.no_speech_threshold = self._no_speech_spin.value()
+        settings.compression_ratio_threshold = self._compression_ratio_spin.value()
+        settings.log_prob_threshold = self._log_prob_spin.value()
+        settings.hallucination_silence_threshold = self._hallucination_spin.value()
+        settings.no_repeat_ngram_size = self._no_repeat_ngram_spin.value()
+        settings.repetition_penalty = self._repetition_penalty_spin.value()
+        settings.initial_prompt = self._initial_prompt_edit.toPlainText().strip()
+        settings.islamic_terms = self._islamic_terms_edit.toPlainText().strip()
+        settings.vad_threshold = self._vad_threshold_spin.value()
+        settings.vad_min_silence_duration_ms = self._vad_min_silence_spin.value()
+        settings.vad_speech_pad_ms = self._vad_speech_pad_spin.value()
+        settings.vad_max_speech_duration_s = self._vad_max_speech_spin.value()
