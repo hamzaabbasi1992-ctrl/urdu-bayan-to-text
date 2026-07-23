@@ -22,6 +22,7 @@ from app.core.control import Cancelled, JobControl
 from app.core.exporters.output_layout import write_all_outputs
 from app.core.job import JobStatus, TranscriptionJob
 from app.core.models import Segment
+from app.core.system_check import memory_warning
 from app.core.transcription_engine import TranscriptionEngine
 
 _LOGGER = logging.getLogger("urdu_bayan_transcriber.job_queue")
@@ -97,6 +98,10 @@ class JobQueue:
                     self._checkpoints.claim(job.source_path, fingerprint)
 
                 audio_info = probe_audio(job.source_path)
+                if audio_info is not None:
+                    warning = memory_warning(audio_info.duration_seconds)
+                    if warning:
+                        batch_logger.warning("%s: %s", job.source_path, warning)
 
                 if prior_segments:
                     batch_logger.info(

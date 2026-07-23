@@ -45,6 +45,51 @@ def test_decoding_fingerprint_changes_with_preprocessing_toggle():
     assert fp1 != fp2
 
 
+def test_save_is_atomic_under_real_concurrent_writes(tmp_path, monkeypatch):
+    """The bug that actually happened this session: two processes saving
+    settings at nearly the same moment left config.json truncated/invalid,
+    and load() silently reset *everything* to defaults (output folder,
+    window size, all of it) with no warning logged anywhere. Reproducing
+    genuine concurrency (not just two sequential calls) is the only way to
+    actually catch a race here - one thread hammers save() while another
+    hammers load(), and every single load must see a fully valid, complete
+    file (either the old or new value), never a partial/corrupt one.
+    """
+    import threading
+
+    config_path = tmp_path / "config.json"
+    monkeypatch.setattr("app.core.config.config_file", lambda: config_path)
+    Settings(beam_size=1).save()
+
+    stop = threading.Event()
+    corruption_seen = []
+
+    def writer():
+        value = 1
+        while not stop.is_set():
+            Settings(beam_size=value).save()
+            value = 2 if value == 1 else 1
+
+    def reader():
+        for _ in range(300):
+            try:
+                loaded = Settings.load()
+                if loaded.beam_size not in (1, 2):
+                    corruption_seen.append(loaded.beam_size)
+            except Exception as exc:  # noqa: BLE001 - any exception here IS the bug
+                corruption_seen.append(repr(exc))
+
+    writer_thread = threading.Thread(target=writer)
+    reader_thread = threading.Thread(target=reader)
+    writer_thread.start()
+    reader_thread.start()
+    reader_thread.join()
+    stop.set()
+    writer_thread.join()
+
+    assert corruption_seen == [], f"config.json was corrupt or unreadable during concurrent writes: {corruption_seen}"
+
+
 def test_save_load_round_trip(tmp_path, monkeypatch):
     monkeypatch.setattr("app.core.config.config_file", lambda: tmp_path / "config.json")
     s = Settings(beam_size=3, model_name="medium")

@@ -85,18 +85,38 @@ lives at `%APPDATA%\UrduBayanTranscriber\logs\app.log`.
 
 | Setting | Default | Notes |
 |---|---|---|
-| Model | `large-v3-urdu` | tiny / base / small / medium / large-v3 / large-v3-urdu |
+| Model | `large-v3-urdu` | tiny / base / small / medium / large-v3 / large-v3-urdu / any HF model id |
 | Language | `ur` | |
 | Beam size | 5 | |
-| Temperature | 0 | |
+| Temperature | 0 | ladders up to 1.0 automatically if a decode looks broken (see below) |
 | Best of | 5 | |
 | VAD filter | on | |
 | Condition on previous text | off | |
 | Word timestamps | on | |
+| Hallucination silence threshold | 2.0s | Whisper's own silence-hallucination suppression |
+| No-repeat n-gram size / repetition penalty | off | opt-in, off by default to avoid suppressing genuine dhikr repetition |
+| VAD threshold / min silence / padding / max chunk | library defaults | exposed for tuning, not overridden without evidence |
+| Audio preprocessing (loudness norm + high-pass) | off | experimental, opt-in |
 | Compute type | `int8` | CPU-optimized |
 | Threads | CPU core count | |
 
 Settings persist at `%APPDATA%\UrduBayanTranscriber\config.json`.
+
+### Preventing repeated/hallucinated words
+
+Three independent, deterministic mechanisms - never AI post-processing:
+
+1. **Temperature fallback** - if a segment's decode looks broken (too
+   repetitive or too low-confidence), Whisper automatically retries it with
+   more randomness instead of returning the stuck result.
+2. **`app/core/hallucination.py`** - after the fact, flags (never deletes or
+   rewrites) any segment where a short phrase repeats 3+ times in a row.
+   Shows as a ⚠ marker, with its own color distinct from the confidence
+   colors - a stuck loop can have a deceptively *high* confidence score.
+3. **Review Mode** (in the transcript panel) surfaces every flagged segment
+   so you can listen and manually correct it (see below) - correcting never
+   touches the raw `.txt` export, which always stays the exact original
+   model output.
 
 ### Architecture
 
@@ -122,3 +142,60 @@ faster-whisper. This app uses the pre-converted CTranslate2 int8 build,
 `kingabzpro/whisper-large-v3-urdu-ct2`, for the "large-v3-urdu" model choice.
 `app/core/model_manager.py` will also attempt an on-the-fly conversion if a
 custom, unconverted Hugging Face model id is ever configured.
+
+### Running the tests
+
+```powershell
+.venv\Scripts\pip install -r requirements-dev.txt
+.venv\Scripts\pytest
+```
+
+The suite (`tests/`) never touches the real `%APPDATA%\UrduBayanTranscriber`
+checkpoint database or config - everything runs against `tmp_path`, so it's
+always safe to run alongside (or instead of) a real batch. The concurrency
+lock tests spawn real short-lived processes rather than mocking Windows
+APIs - that's what caught a real bug in `_pid_is_alive` during development.
+
+### Building the installer
+
+```powershell
+.venv\Scripts\pip install pyinstaller
+.venv\Scripts\pyinstaller packaging\UrduBayanTranscriber.spec --noconfirm --distpath packaging\dist --workpath packaging\build
+# then, with Inno Setup 6 installed:
+iscc packaging\UrduBayanTranscriber.iss
+```
+
+Produces `packaging\output\UrduBayanTranscriberSetup.exe` - fully
+self-contained (bundled Python + all dependencies), no Python required on
+the installing machine. The Whisper model itself still downloads on first
+run rather than being bundled, to keep the installer a reasonable size.
+
+**The installer isn't code-signed.** Anyone installing it will see a
+Windows SmartScreen warning ("Windows protected your PC") - clicking "More
+info" -> "Run anyway" gets past it, one time. This isn't something fixable
+in code: removing the warning requires a code-signing certificate from a
+Certificate Authority (roughly $200-500/year for a standard cert, or
+Microsoft's newer Trusted Signing service at a lower monthly cost but
+needing a verified Azure/business account) and then signing the built exe
+as part of the release process. For sharing with family/a small circle,
+the one-time SmartScreen click-through is normal for unsigned tools and
+not a sign anything is wrong.
+
+### Known limitations
+
+- **Very long recordings and memory.** faster-whisper decodes an entire
+  audio file into memory before transcribing - there's no built-in chunked/
+  streaming mode. An 8-hour file needs roughly 4-5GB of RAM. `app/core/
+  system_check.py` warns in the batch log if a file's estimated need is
+  close to what's currently free, but doesn't block the attempt (the
+  estimate is approximate, and refusing to try would be worse than a slow
+  success). Properly removing this ceiling would mean splitting long audio
+  into chunks and stitching results back together - a real project of its
+  own, not something to bolt on without the same care given to the rest of
+  this pipeline.
+- **`Settings` is a single flat dataclass with 30+ fields.** Works
+  correctly (covered by the test suite), but a future pass grouping it into
+  sub-groups (decoding / VAD / performance) would be more maintainable as
+  more parameters get added. Not done yet, since it touches every call site
+  that reads settings for no functional gain - a deliberate choice not to
+  add that regression risk without a clear reason to.
