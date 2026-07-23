@@ -64,17 +64,6 @@ class JobQueue:
 
             try:
                 fingerprint = self._checkpoints.compute_fingerprint(job.source_path, settings.decoding_fingerprint())
-                # Advisory only, not a hard block: refusing to process would be
-                # worse than the narrow race it guards against (e.g. this exact
-                # file legitimately being resumed seconds after a manual
-                # restart). See CheckpointStore.is_actively_claimed.
-                if self._checkpoints.is_actively_claimed(job.source_path, within_seconds=60):
-                    batch_logger.warning(
-                        "%s has a very recent checkpoint update - if another instance of this app is "
-                        "also processing this exact file right now, stop one of them to avoid corrupting "
-                        "the resume data.",
-                        job.source_path,
-                    )
                 prior_segments, resume_from = self._checkpoints.get_resume_point(job.source_path, fingerprint)
             except OSError as exc:  # e.g. file missing - let the real error surface below instead
                 _LOGGER.warning("Could not compute checkpoint fingerprint for %s: %s", job.source_path, exc)
@@ -97,6 +86,16 @@ class JobQueue:
                     on_stage(_job, message, indeterminate)
 
             try:
+                if fingerprint:
+                    conflicting_pid = self._checkpoints.find_conflicting_process(job.source_path)
+                    if conflicting_pid is not None:
+                        raise RuntimeError(
+                            f"Another running instance of this app (process {conflicting_pid}) is already "
+                            f"processing this exact file - skipping to avoid corrupting its progress. Wait "
+                            f"for it to finish, or stop it and start this file again."
+                        )
+                    self._checkpoints.claim(job.source_path, fingerprint)
+
                 audio_info = probe_audio(job.source_path)
 
                 if prior_segments:

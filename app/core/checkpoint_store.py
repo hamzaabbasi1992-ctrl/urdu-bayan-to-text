@@ -9,7 +9,10 @@ treated as stale and discarded, and transcription starts fresh.
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes
 import hashlib
+import os
 import sqlite3
 import threading
 import time
@@ -19,6 +22,20 @@ import orjson
 
 from app.core.models import Segment, Word
 from app.core.paths import app_data_dir
+
+# ctypes assumes a 32-bit int return type unless told otherwise, which
+# silently truncates/misreads OpenProcess's 64-bit HANDLE on 64-bit Windows -
+# without these explicit signatures, a handle can read as truthy ("alive")
+# even after the process has fully exited.
+_kernel32 = ctypes.windll.kernel32
+_kernel32.OpenProcess.restype = ctypes.wintypes.HANDLE
+_kernel32.OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
+_kernel32.CloseHandle.restype = ctypes.wintypes.BOOL
+_kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+_kernel32.GetExitCodeProcess.restype = ctypes.wintypes.BOOL
+_kernel32.GetExitCodeProcess.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(ctypes.wintypes.DWORD)]
+
+_STILL_ACTIVE = 259
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS job_state (
@@ -38,6 +55,37 @@ CREATE TABLE IF NOT EXISTS segments (
     PRIMARY KEY (source_path, seg_index)
 );
 """
+
+
+def _pid_is_alive(pid: int) -> bool:
+    """Windows-native liveness check - no extra dependency (e.g. psutil) needed.
+
+    Used instead of a time-based "was this updated recently" guess: a PID
+    either belongs to a running process or it doesn't, so this can tell
+    "another instance is genuinely still working on this file" apart from
+    "that instance already exited, safe to resume" with certainty, rather
+    than picking an arbitrary timeout that's wrong in one direction or the
+    other (too short: misses a real conflict; too long: blocks a
+    legitimate quick restart, which happens often on this project).
+
+    OpenProcess succeeding is *not* enough on its own: a process object can
+    still be "openable" after it has terminated, as long as something
+    somewhere holds a handle to it (verified empirically while testing this -
+    even our own test harness's leftover subprocess.Popen handle was enough
+    to make a killed process still look "alive"). GetExitCodeProcess's
+    STILL_ACTIVE check is what actually distinguishes running from exited.
+    """
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    handle = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return False
+    try:
+        exit_code = ctypes.wintypes.DWORD()
+        if not _kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False
+        return exit_code.value == _STILL_ACTIVE
+    finally:
+        _kernel32.CloseHandle(handle)
 
 
 def _row_to_segment(row: tuple) -> Segment:
@@ -80,6 +128,10 @@ class CheckpointStore:
         if "hallucination_pattern" not in existing:
             self._conn.execute("ALTER TABLE segments ADD COLUMN hallucination_pattern TEXT")
 
+        job_state_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(job_state)")}
+        if "pid" not in job_state_columns:
+            self._conn.execute("ALTER TABLE job_state ADD COLUMN pid INTEGER")
+
     @staticmethod
     def compute_fingerprint(path: Path, decoding_fingerprint: str) -> str:
         """`decoding_fingerprint` should cover every setting that affects
@@ -92,29 +144,44 @@ class CheckpointStore:
         raw = f"{path.resolve()}|{stat.st_size}|{stat.st_mtime}|{decoding_fingerprint}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-    def is_actively_claimed(self, path: Path, within_seconds: float = 300) -> bool:
-        """True if another run appears to be actively transcribing this exact
-        file right now (its checkpoint was updated within `within_seconds`).
+    def find_conflicting_process(self, path: Path) -> int | None:
+        """Return another process's PID if it's still alive and appears to
+        own this file's checkpoint right now, else None.
 
-        `updated_at` is refreshed on every `save_segment` call, which happens
-        roughly once per recognized segment - so during genuinely active
-        transcription it's typically seconds old, not minutes. This is a
-        guard against two processes both claiming the same file at once
-        (seen for real on this machine: multiple app instances have run
-        concurrently more than once) - without it, two decode runs writing
-        segments for the same source_path could interleave rows from two
-        different, unrelated decode passes into one incoherent result.
-        Nothing else in this app currently reaches this state, but the risk
-        is real enough to guard against explicitly rather than assume away.
+        Guards against two processes both writing segments for the same
+        source_path at once - seen for real on this machine, where multiple
+        app instances have run concurrently more than once. Without this,
+        two unrelated decode passes could interleave rows into one
+        incoherent result. PID-based rather than time-based: deterministic
+        ("is that process actually still running") instead of a guessed
+        timeout that's either too short (misses a real conflict) or too
+        long (blocks a legitimate quick restart, which happens often here).
         """
         key = str(path.resolve())
         with self._lock:
-            row = self._conn.execute(
-                "SELECT updated_at FROM job_state WHERE source_path = ?", (key,)
-            ).fetchone()
-        if row is None:
-            return False
-        return (time.time() - row[0]) < within_seconds
+            row = self._conn.execute("SELECT pid FROM job_state WHERE source_path = ?", (key,)).fetchone()
+        if row is None or row[0] is None:
+            return None
+        other_pid = row[0]
+        if other_pid == os.getpid():
+            return None
+        return other_pid if _pid_is_alive(other_pid) else None
+
+    def claim(self, path: Path, fingerprint: str) -> None:
+        """Record that this process (by PID) now owns work on `path`.
+
+        Call once at the start of processing a file, after confirming
+        `find_conflicting_process` returns None - this is what a *later*
+        conflict check (from another process) will see.
+        """
+        key = str(path.resolve())
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO job_state (source_path, fingerprint, updated_at, pid) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(source_path) DO UPDATE SET fingerprint = excluded.fingerprint, "
+                "updated_at = excluded.updated_at, pid = excluded.pid",
+                (key, fingerprint, time.time(), os.getpid()),
+            )
 
     def get_resume_point(self, path: Path, fingerprint: str) -> tuple[list[Segment], float]:
         """Return (segments already saved, second to resume from).
@@ -155,10 +222,10 @@ class CheckpointStore:
         )
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO job_state (source_path, fingerprint, updated_at) VALUES (?, ?, ?) "
+                "INSERT INTO job_state (source_path, fingerprint, updated_at, pid) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(source_path) DO UPDATE SET fingerprint = excluded.fingerprint, "
-                "updated_at = excluded.updated_at",
-                (key, fingerprint, time.time()),
+                "updated_at = excluded.updated_at, pid = excluded.pid",
+                (key, fingerprint, time.time(), os.getpid()),
             )
             self._conn.execute(
                 "INSERT OR REPLACE INTO segments "
