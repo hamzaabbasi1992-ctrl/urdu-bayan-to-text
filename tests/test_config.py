@@ -92,6 +92,29 @@ def test_decoding_fingerprint_changes_with_custom_dictionary():
     assert fp1 != fp2
 
 
+def test_effective_dictionary_extra_words_tokenizes_both_boxes():
+    s = Settings(islamic_terms="بسم الله", custom_dictionary="Maulana Fulan")
+    words = s.effective_dictionary_extra_words()
+    assert "بسم" in words
+    assert "الله" in words
+    assert "Maulana" in words
+    assert "Fulan" in words
+
+
+def test_decoding_fingerprint_unaffected_by_dictionary_check_toggle():
+    """The dictionary check is a display-time signal, computed after
+    decoding - it must NEVER appear in decoding_fingerprint(), or every
+    real checkpoint's stored hash breaks the moment someone toggles it
+    (the exact near-miss found and fixed with compute_type/hotwords this
+    session - see feedback_migrate_checkpoint_fingerprints memory).
+    """
+    s = Settings()
+    fp1 = s.decoding_fingerprint()
+    s.enable_dictionary_check = True
+    fp2 = s.decoding_fingerprint()
+    assert fp1 == fp2
+
+
 def test_save_is_atomic_under_real_concurrent_writes(tmp_path, monkeypatch):
     """The bug that actually happened this session: two processes saving
     settings at nearly the same moment left config.json truncated/invalid,
@@ -145,6 +168,15 @@ def test_save_load_round_trip(tmp_path, monkeypatch):
     loaded = Settings.load()
     assert loaded.beam_size == 3
     assert loaded.model_name == "medium"
+
+
+def test_save_load_round_trip_dictionary_check(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.core.config.config_file", lambda: tmp_path / "config.json")
+    s = Settings(enable_dictionary_check=True)
+    s.save()
+
+    loaded = Settings.load()
+    assert loaded.enable_dictionary_check is True
 
 
 def test_load_tolerates_unknown_old_fields(tmp_path, monkeypatch):

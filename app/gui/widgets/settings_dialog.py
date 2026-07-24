@@ -233,6 +233,15 @@ class SettingsDialog(QDialog):
         )
         custom_dictionary_note.setWordWrap(True)
 
+        self._dictionary_check_check = QCheckBox("Flag words not in the Urdu dictionary (experimental)")
+        self._dictionary_check_check.setChecked(settings.enable_dictionary_check)
+        self._dictionary_check_check.setToolTip(
+            "Off by default. A fixed ~150,000-word dictionary WILL miss real proper nouns, rare, and\n"
+            "regional words - those will often get flagged even though they're correct. Words already\n"
+            "in the Islamic terms/Custom dictionary boxes above are never flagged. Purely advisory -\n"
+            "never rewrites the transcript."
+        )
+
         self._vad_threshold_spin = QDoubleSpinBox()
         self._vad_threshold_spin.setRange(0.0, 1.0)
         self._vad_threshold_spin.setSingleStep(0.05)
@@ -276,6 +285,7 @@ class SettingsDialog(QDialog):
         form.addRow(terms_note)
         form.addRow("Custom dictionary", self._custom_dictionary_edit)
         form.addRow(custom_dictionary_note)
+        form.addRow(self._dictionary_check_check)
         form.addRow(vad_note)
         form.addRow("VAD speech threshold", self._vad_threshold_spin)
         form.addRow("VAD min silence (ms)", self._vad_min_silence_spin)
@@ -343,6 +353,7 @@ class SettingsDialog(QDialog):
         settings.initial_prompt = self._initial_prompt_edit.toPlainText().strip()
         settings.islamic_terms = self._islamic_terms_edit.toPlainText().strip()
         settings.custom_dictionary = self._custom_dictionary_edit.toPlainText().strip()
+        settings.enable_dictionary_check = self._dictionary_check_check.isChecked()
         settings.vad_threshold = self._vad_threshold_spin.value()
         settings.vad_min_silence_duration_ms = self._vad_min_silence_spin.value()
         settings.vad_speech_pad_ms = self._vad_speech_pad_spin.value()

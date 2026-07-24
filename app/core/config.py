@@ -97,6 +97,16 @@ class Settings:
     # experiment, not a proven fix for this specific audio.
     enable_audio_preprocessing: bool = False
 
+    # --- dictionary check -------------------------------------------------
+    # Off by default, same reasoning as enable_audio_preprocessing above: a
+    # fixed wordlist WILL miss real proper nouns/rare/regional words, so
+    # this is an opt-in signal to try against your own content, not
+    # something safe to default everyone into. Purely a display-time aid
+    # (see app.core.urdu_dictionary) - never touches the transcript, and
+    # deliberately excluded from decoding_fingerprint() since it doesn't
+    # affect decoding at all.
+    enable_dictionary_check: bool = False
+
     # --- voice activity detection (sub-parameters of vad_filter) -----------------
     # Exposed for experimentation, but left at faster-whisper's own
     # well-tested library defaults rather than guessed overrides - there's
@@ -137,6 +147,15 @@ class Settings:
 
     def effective_hotwords(self) -> str | None:
         return self.custom_dictionary.strip() or None
+
+    def effective_dictionary_extra_words(self) -> frozenset[str]:
+        """Individual words from the Islamic terms + custom dictionary boxes,
+        treated as automatically "known" by the dictionary check (see
+        app.core.urdu_dictionary) - so a user's own recurring names/terms
+        are never flagged just for not being in the base wordlist.
+        """
+        text = f"{self.islamic_terms} {self.custom_dictionary}"
+        return frozenset(text.split())
 
     def effective_hallucination_silence_threshold(self) -> float | None:
         return self.hallucination_silence_threshold if self.hallucination_silence_threshold > 0 else None

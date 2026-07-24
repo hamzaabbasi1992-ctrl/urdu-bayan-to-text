@@ -49,6 +49,9 @@ class MainWindow(QMainWindow):
         self._queue_panel = FileQueuePanel()
         self._progress_panel = ProgressPanel()
         self._transcript_view = TranscriptView()
+        self._transcript_view.set_dictionary_settings(
+            self._settings.enable_dictionary_check, self._settings.effective_dictionary_extra_words()
+        )
         self._audio_player = AudioPlayer()
 
         left_widget = QWidget()
@@ -194,6 +197,9 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             dialog.apply_to(self._settings)
             self._settings.save()
+            self._transcript_view.set_dictionary_settings(
+                self._settings.enable_dictionary_check, self._settings.effective_dictionary_extra_words()
+            )
             self.statusBar().showMessage(self._status_message())
 
     # --- batch control ---------------------------------------------------------

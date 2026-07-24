@@ -89,3 +89,51 @@ def test_review_mode_hides_a_fully_normal_segment(qapp, sample_params):
 
     view._review_check.setChecked(True)
     assert view._list.count() == 0
+
+
+# --- dictionary check (off by default, opt-in - see Settings.enable_dictionary_check) ---
+
+_GIBBERISH = "ऴिज़्ठक़ॴ"  # Devanagari, not Urdu script at all - guaranteed not in the wordlist
+
+
+def test_dictionary_marker_absent_when_check_disabled(qapp, sample_params):
+    """Default state: the check is off, so even obvious gibberish must not be marked."""
+    seg = make_segment(text=f"ٹھیک {_GIBBERISH}")
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+
+    item = view._list.item(0)
+    assert "📖" not in item.text()
+
+
+def test_dictionary_marker_present_for_unknown_word_when_enabled(qapp, sample_params):
+    seg = make_segment(text=f"اور {_GIBBERISH}")
+    view = TranscriptView()
+    view.set_dictionary_settings(True, frozenset())
+    view.show_result(make_result((seg,), sample_params))
+
+    item = view._list.item(0)
+    assert "📖" in item.text()
+    assert _GIBBERISH in item.toolTip()
+
+
+def test_dictionary_marker_absent_for_known_word_when_enabled(qapp, sample_params):
+    seg = make_segment(text="اور")
+    view = TranscriptView()
+    view.set_dictionary_settings(True, frozenset())
+    view.show_result(make_result((seg,), sample_params))
+
+    item = view._list.item(0)
+    assert "📖" not in item.text()
+
+
+def test_dictionary_marker_respects_extra_words(qapp, sample_params):
+    """A term the user added via Islamic terms/Custom dictionary must never
+    be flagged, even though it's absent from the base wordlist."""
+    seg = make_segment(text=_GIBBERISH)
+    view = TranscriptView()
+    view.set_dictionary_settings(True, frozenset({_GIBBERISH}))
+    view.show_result(make_result((seg,), sample_params))
+
+    item = view._list.item(0)
+    assert "📖" not in item.text()

@@ -15,6 +15,14 @@ ffmpeg_bin = project_root / "tools" / "ffmpeg" / "bin"
 if ffmpeg_bin.is_dir():
     datas.append((str(ffmpeg_bin), "tools/ffmpeg/bin"))
 
+# The base Urdu wordlist for the opt-in dictionary-check feature
+# (app.core.urdu_dictionary) - a plain committed asset, not a Python
+# package, so it needs the same manual entry as ffmpeg above rather than
+# collect_data_files().
+urdu_wordlist = project_root / "resources" / "dictionaries" / "urdu_words.txt"
+if urdu_wordlist.exists():
+    datas.append((str(urdu_wordlist), "resources/dictionaries"))
+
 # faster_whisper ships a non-Python data file (its Silero VAD .onnx model)
 # that PyInstaller's import-based analysis can't discover on its own -
 # there's no community hook for this package (unlike av/numpy/etc, which

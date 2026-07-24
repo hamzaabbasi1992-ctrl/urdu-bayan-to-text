@@ -5,15 +5,18 @@ possibly-looped segments.
 
 Segments are rendered exactly as recognized and colored by Whisper's own
 confidence signal, with a separate ⚠ marker for segments the repetition-
-loop detector (app.core.hallucination) flagged, and a 🔎 marker for segments
+loop detector (app.core.hallucination) flagged, a 🔎 marker for segments
 containing one or more individually low-confidence words (hover for which
 ones and their timestamps) - useful when a single bad word is diluted by an
-otherwise-confident segment average. The app itself never rewrites anything
-based on any of these signals, they're purely for a human to check.
-Double-click editing is the one exception to "never touch the text," and
-deliberately so: it's a human, listening to the actual audio, typing what
-they verified was said - see Segment.corrected_text for how that stays
-distinct from the original recognition rather than silently overwriting it.
+otherwise-confident segment average - and an opt-in 📖 marker (off by
+default, see Settings.enable_dictionary_check) for words not found in the
+base Urdu wordlist (app.core.urdu_dictionary). The app itself never
+rewrites anything based on any of these signals, they're purely for a
+human to check. Double-click editing is the one exception to "never touch
+the text," and deliberately so: it's a human, listening to the actual
+audio, typing what they verified was said - see Segment.corrected_text for
+how that stays distinct from the original recognition rather than
+silently overwriting it.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from PySide6.QtWidgets import (
 from app.core.confidence import ConfidenceLevel, classify, classify_word
 from app.core.exporters.timecode import format_hms
 from app.core.models import Segment, TranscriptResult, Word
+from app.core.urdu_dictionary import is_known_word
 
 _CONFIDENCE_COLORS = {
     ConfidenceLevel.NORMAL: QColor("#e6e6e6"),
@@ -61,6 +65,20 @@ def _low_confidence_words(segment: Segment) -> list[Word]:
     return [w for w in segment.words if classify_word(w.probability) != ConfidenceLevel.NORMAL]
 
 
+def _unknown_dictionary_words(segment: Segment, enabled: bool, extra_words: frozenset[str]) -> list[str]:
+    """Tokens in the segment's *current* display text (not the frozen
+    original) not found in the base Urdu wordlist or the user's own
+    Islamic-terms/custom-dictionary words. Unlike the confidence/
+    hallucination signals above (frozen at decode time, since they're tied
+    to numeric decode signals that can't be recomputed from text alone),
+    this one legitimately can be recomputed - so a correction that fixes a
+    flagged word makes the marker disappear on its own next render.
+    """
+    if not enabled:
+        return []
+    return [w for w in segment.display_text.split() if not is_known_word(w, extra_words)]
+
+
 class TranscriptView(QWidget):
     segment_clicked = Signal(float)  # seconds
     save_requested = Signal()
@@ -73,6 +91,8 @@ class TranscriptView(QWidget):
         self._review_mode = False
         self._editing_row: int | None = None
         self._dirty = False
+        self._dictionary_check_enabled = False
+        self._dictionary_extra_words: frozenset[str] = frozenset()
 
         self._search_box = QLineEdit()
         self._search_box.setPlaceholderText("Search transcript…")
@@ -136,6 +156,13 @@ class TranscriptView(QWidget):
         self._dirty = False
         self._save_btn.setEnabled(False)
 
+    def set_dictionary_settings(self, enabled: bool, extra_words: frozenset[str]) -> None:
+        """Called by MainWindow after Settings loads/changes, so an
+        already-open transcript reflects a toggle change immediately."""
+        self._dictionary_check_enabled = enabled
+        self._dictionary_extra_words = extra_words
+        self._render()
+
     def _passes_review_filter(self, segment: Segment) -> bool:
         if not self._review_mode:
             return True
@@ -165,8 +192,7 @@ class TranscriptView(QWidget):
         self._style_item(item, segment)
         self._list.addItem(item)
 
-    @staticmethod
-    def _style_item(item: QListWidgetItem, segment: Segment) -> None:
+    def _style_item(self, item: QListWidgetItem, segment: Segment) -> None:
         """Set an item's text/color/tooltip from `segment`. Used both when
         adding a new row and when updating one in place after an edit, so a
         single correction never requires rebuilding the whole (potentially
@@ -174,11 +200,16 @@ class TranscriptView(QWidget):
         """
         level = classify(segment.avg_logprob)
         low_conf_words = _low_confidence_words(segment)
+        unknown_words = _unknown_dictionary_words(
+            segment, self._dictionary_check_enabled, self._dictionary_extra_words
+        )
         marker = "✎ " if segment.is_corrected else ""  # pencil icon
         if segment.hallucination_pattern:
             marker += "⚠ "  # possible stuck repetition loop
         if low_conf_words:
             marker += "🔎 "  # one or more specific words worth double-checking
+        if unknown_words:
+            marker += "📖 "  # word(s) not found in the base Urdu dictionary
         item.setText(f"{marker}[{format_hms(segment.start)}]  {segment.display_text}")
         item.setData(Qt.ItemDataRole.UserRole, segment.start)
         item.setForeground(_CONFIDENCE_COLORS[level])
@@ -195,6 +226,11 @@ class TranscriptView(QWidget):
         if low_conf_words:
             word_list = ", ".join(f"[{format_hms(w.start)}] {w.text.strip()}" for w in low_conf_words)
             tooltip_lines.append(f"Low-confidence word(s) - worth double-checking: {word_list}")
+        if unknown_words:
+            tooltip_lines.append(
+                "Not in the base Urdu dictionary - may be a proper noun/rare word, or a "
+                f"recognition error: {', '.join(unknown_words)}"
+            )
         if segment.hallucination_pattern:
             tooltip_lines.append(
                 f"Possible stuck repetition loop: {segment.hallucination_pattern!r} repeats several times in a row.\n"

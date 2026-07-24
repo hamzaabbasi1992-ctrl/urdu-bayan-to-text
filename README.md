@@ -99,6 +99,8 @@ lives at `%APPDATA%\UrduBayanTranscriber\logs\app.log`.
 | No-repeat n-gram size / repetition penalty | off | opt-in, off by default to avoid suppressing genuine dhikr repetition |
 | VAD threshold / min silence / padding / max chunk | library defaults | exposed for tuning, not overridden without evidence |
 | Audio preprocessing (loudness norm + high-pass) | off | experimental, opt-in |
+| Custom dictionary | empty | your own recurring names/terms, fed into Whisper's `hotwords` |
+| Flag words not in the Urdu dictionary | off | experimental, opt-in - a fixed ~150,000-word list will miss real proper nouns/rare words, so this is a display-only aid to try, not a default |
 | Compute type | `int8` | CPU-optimized |
 | Threads | CPU core count | |
 
