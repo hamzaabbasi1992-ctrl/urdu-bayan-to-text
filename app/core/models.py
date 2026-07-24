@@ -95,6 +95,15 @@ class TranscriptionParams:
     vad_max_speech_duration_s: float
     compute_type: str
     threads: int
+    # Defaulted (unlike every other field here) so `load_json`'s _filtered()
+    # can still reconstruct this from a transcript exported before this field
+    # existed - every such file was genuinely produced on CPU, so "cpu" is
+    # not just a safe fallback but the factually correct backfill value.
+    device: str = "cpu"
+    # Same defaulting reason as `device` above - every transcript exported
+    # before this field existed had no hotwords concept at all, so None
+    # (meaning "no dictionary was used") is the factually correct backfill.
+    hotwords: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

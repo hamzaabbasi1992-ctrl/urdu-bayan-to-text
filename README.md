@@ -85,6 +85,8 @@ lives at `%APPDATA%\UrduBayanTranscriber\logs\app.log`.
 
 | Setting | Default | Notes |
 |---|---|---|
+| Quality preset | Balanced | Balanced (today's defaults) or Best Accuracy (`float32`/no quantization on CPU, higher beam-search patience) - the dialog shows which one this specific machine is recommended to use |
+| Processing device | Auto-detect | Auto picks GPU if a CUDA-capable NVIDIA GPU is detected, else CPU. The GPU option is disabled with a tooltip on machines with no usable GPU (this dev machine included) |
 | Model | `large-v3-urdu` | tiny / base / small / medium / large-v3 / large-v3-urdu / any HF model id |
 | Language | `ur` | |
 | Beam size | 5 | |

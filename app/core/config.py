@@ -59,6 +59,11 @@ class Settings:
     temperature: float = 0.0
     initial_prompt: str = ""
     islamic_terms: str = DEFAULT_ISLAMIC_TERMS
+    # User-specific recurring names/places/terms, separate from the built-in
+    # Islamic terms above. Fed into Whisper's `hotwords` parameter rather
+    # than `initial_prompt` - a more direct match-bias mechanism, better
+    # suited to exact proper nouns than the general context hint.
+    custom_dictionary: str = ""
 
     # --- filtering / thresholds ---------------------------------------------
     vad_filter: bool = True
@@ -105,6 +110,15 @@ class Settings:
     # --- performance -----------------------------------------------------
     compute_type: str = "int8"
     threads: int = field(default_factory=lambda: max(1, (os.cpu_count() or 4)))
+    # "auto" resolves to "cuda" if a usable GPU is detected, else "cpu" - see
+    # effective_device(). Exposed as an explicit override in Settings so a
+    # user can still force CPU even on a GPU machine if they ever need to.
+    device: str = "auto"
+    # Tracks which quality preset (see app.core.presets) was last applied,
+    # purely for display (e.g. the Settings dialog and status bar) - the
+    # preset's actual effect is already captured in patience/compute_type
+    # above, so this field never itself changes what gets decoded.
+    quality_preset: str = "balanced"
 
     # --- app-level ------------------------------------------------------
     output_folder: str = field(default_factory=lambda: str(default_output_dir()))
@@ -121,8 +135,19 @@ class Settings:
         parts = [p.strip() for p in (self.initial_prompt, self.islamic_terms) if p and p.strip()]
         return " ".join(parts) if parts else None
 
+    def effective_hotwords(self) -> str | None:
+        return self.custom_dictionary.strip() or None
+
     def effective_hallucination_silence_threshold(self) -> float | None:
         return self.hallucination_silence_threshold if self.hallucination_silence_threshold > 0 else None
+
+    def effective_device(self) -> str:
+        """Resolve "auto" to "cuda" or "cpu" based on real hardware detection."""
+        if self.device != "auto":
+            return self.device
+        from app.core.hardware import cuda_available  # lazy: avoid importing ctranslate2 at module import time
+
+        return "cuda" if cuda_available() else "cpu"
 
     def effective_vad_parameters(self) -> dict:
         return {
@@ -161,6 +186,15 @@ class Settings:
             self.effective_hallucination_silence_threshold(), self.no_repeat_ngram_size,
             self.repetition_penalty, self.vad_threshold, self.vad_min_silence_duration_ms,
             self.vad_speech_pad_ms, self.vad_max_speech_duration_s, self.enable_audio_preprocessing,
+            # compute_type changes decoded output (quantized vs full precision), unlike
+            # threads, which only affects speed - so it belongs in the fingerprint too.
+            # Not resolving "auto" device here deliberately: switching machines (or GPU
+            # availability) mid-checkpoint is already an edge case handled by compute_type
+            # changing when the preset re-resolves it, not by fingerprinting the device string.
+            self.compute_type,
+            # A separate Whisper param from initial_prompt (see effective_hotwords),
+            # so not already covered by effective_initial_prompt() above.
+            self.effective_hotwords(),
         )
         return "|".join(str(p) for p in parts)
 

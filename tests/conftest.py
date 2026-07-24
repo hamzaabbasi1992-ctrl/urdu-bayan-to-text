@@ -41,6 +41,8 @@ def sample_params() -> TranscriptionParams:
         vad_max_speech_duration_s=0.0,
         compute_type="int8",
         threads=4,
+        device="cpu",
+        hotwords=None,
     )
 
 

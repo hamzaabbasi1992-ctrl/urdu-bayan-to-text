@@ -1,6 +1,8 @@
 import dataclasses
 from pathlib import Path
 
+import orjson
+
 from app.core.exporters.json_exporter import export_json, load_json
 from app.core.exporters.output_layout import _output_folder_name, write_all_outputs
 from app.core.exporters.raw_txt_exporter import export_raw_txt
@@ -52,6 +54,44 @@ def test_json_round_trip_preserves_hallucination_flag(tmp_path, sample_params):
     loaded = load_json(json_path)
 
     assert loaded.segments[0].hallucination_pattern == "گلگے"
+
+
+def test_load_json_backfills_device_for_pre_existing_real_transcripts(tmp_path, sample_params):
+    """Every transcript JSON already on disk from real batches run before
+    this feature existed has no "device" key in its params object at all -
+    load_json must still open them (as "cpu", which is factually what
+    produced them), not raise. See app.core.models.TranscriptionParams.
+    """
+    seg = make_segment(text="پرانی فائل")
+    result = make_result((seg,), sample_params)
+    json_path = tmp_path / "old.json"
+    export_json(result, json_path)
+
+    # Simulate a pre-feature export by stripping "device" out of the params
+    # object, exactly as every real file on disk predates it.
+    raw = orjson.loads(json_path.read_bytes())
+    del raw["params"]["device"]
+    json_path.write_bytes(orjson.dumps(raw))
+
+    loaded = load_json(json_path)
+    assert loaded.params.device == "cpu"
+    assert loaded.segments[0].text == "پرانی فائل"
+
+
+def test_load_json_backfills_hotwords_for_pre_existing_real_transcripts(tmp_path, sample_params):
+    """Same regression as the device backfill test above, for the newer
+    `hotwords` field - every real transcript on disk predates it too."""
+    seg = make_segment(text="پرانی فائل")
+    result = make_result((seg,), sample_params)
+    json_path = tmp_path / "old2.json"
+    export_json(result, json_path)
+
+    raw = orjson.loads(json_path.read_bytes())
+    del raw["params"]["hotwords"]
+    json_path.write_bytes(orjson.dumps(raw))
+
+    loaded = load_json(json_path)
+    assert loaded.params.hotwords is None
 
 
 def test_all_eight_formats_are_written(tmp_path, sample_params):

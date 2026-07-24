@@ -36,27 +36,29 @@ class ModelManager:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._cached_key: tuple[str, str, int] | None = None
+        self._cached_key: tuple[str, str, int, str] | None = None
         self._cached_model: WhisperModel | None = None
 
-    def get_model(self, model_name: str, compute_type: str, threads: int) -> WhisperModel:
-        key = (model_name, compute_type, threads)
+    def get_model(self, model_name: str, compute_type: str, threads: int, device: str = "cpu") -> WhisperModel:
+        key = (model_name, compute_type, threads, device)
         with self._lock:
             if self._cached_model is not None and self._cached_key == key:
                 return self._cached_model
 
-            model = self._load(model_name, compute_type, threads)
+            model = self._load(model_name, compute_type, threads, device)
             self._cached_model = model
             self._cached_key = key
             return model
 
-    def _load(self, model_name: str, compute_type: str, threads: int) -> WhisperModel:
+    def _load(self, model_name: str, compute_type: str, threads: int, device: str) -> WhisperModel:
         repo_id = resolve_model_id(model_name)
         try:
-            _LOGGER.info("Loading model %r (compute_type=%s, threads=%d)", repo_id, compute_type, threads)
+            _LOGGER.info(
+                "Loading model %r (device=%s, compute_type=%s, threads=%d)", repo_id, device, compute_type, threads
+            )
             return WhisperModel(
                 repo_id,
-                device="cpu",
+                device=device,
                 compute_type=compute_type,
                 cpu_threads=threads,
                 download_root=str(model_cache_dir()),
@@ -83,7 +85,7 @@ class ModelManager:
 
             return WhisperModel(
                 str(converted_dir),
-                device="cpu",
+                device=device,
                 compute_type=compute_type,
                 cpu_threads=threads,
             )

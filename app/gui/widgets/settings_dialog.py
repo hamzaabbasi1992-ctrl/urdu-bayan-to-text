@@ -7,6 +7,7 @@ the app can never be pointed at Whisper's translate mode.
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -29,7 +30,9 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.config import Settings
+from app.core.hardware import cuda_available
 from app.core.model_registry import SUPPORTED_MODELS
+from app.core.presets import BALANCED, BEST, PRESET_DISPLAY_NAMES, preset_values, recommend_preset
 
 _COMPUTE_TYPES = ["int8", "int8_float16", "int16", "float16", "float32"]
 
@@ -45,6 +48,13 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._scrollable(self._build_basic_tab(settings)), "Basic")
         tabs.addTab(self._scrollable(self._build_advanced_tab(settings)), "Advanced")
 
+        # Connected only after both tabs exist (patience/compute-type widgets
+        # live on the Advanced tab) - and only now, so the initial values
+        # loaded from `settings` are shown as-is, not silently snapped to
+        # the preset's canonical values the moment the dialog opens.
+        self._preset_box.currentIndexChanged.connect(self._on_preset_or_device_changed)
+        self._device_box.currentIndexChanged.connect(self._on_preset_or_device_changed)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -55,6 +65,31 @@ class SettingsDialog(QDialog):
 
     # --- Basic tab -----------------------------------------------------------
     def _build_basic_tab(self, settings: Settings) -> QWidget:
+        self._preset_box = QComboBox()
+        for name in (BALANCED, BEST):
+            self._preset_box.addItem(PRESET_DISPLAY_NAMES[name], name)
+        preset_index = self._preset_box.findData(settings.quality_preset)
+        self._preset_box.setCurrentIndex(preset_index if preset_index >= 0 else 0)
+
+        self._device_box = QComboBox()
+        self._device_box.addItem("Auto-detect", "auto")
+        self._device_box.addItem("CPU", "cpu")
+        self._device_box.addItem("GPU (NVIDIA/CUDA)", "cuda")
+        if not cuda_available():
+            gpu_index = self._device_box.findData("cuda")
+            self._device_box.model().item(gpu_index).setEnabled(False)
+            self._device_box.setItemData(
+                gpu_index, "No CUDA GPU detected on this machine.", Qt.ItemDataRole.ToolTipRole
+            )
+        device_index = self._device_box.findData(settings.device)
+        self._device_box.setCurrentIndex(device_index if device_index >= 0 else 0)
+
+        recommended_name, recommended_reason = recommend_preset()
+        preset_hint = QLabel(
+            f"Recommended for this machine: {PRESET_DISPLAY_NAMES[recommended_name]} — {recommended_reason}"
+        )
+        preset_hint.setWordWrap(True)
+
         self._model_box = QComboBox()
         self._model_box.setEditable(True)  # allows typing any Hugging Face model id
         self._model_box.addItems(list(SUPPORTED_MODELS))
@@ -101,6 +136,9 @@ class SettingsDialog(QDialog):
         self._compute_type_box.setCurrentText(settings.compute_type)
 
         form = QFormLayout()
+        form.addRow("Quality preset", self._preset_box)
+        form.addRow(preset_hint)
+        form.addRow("Processing device", self._device_box)
         form.addRow("Model (or a Hugging Face model id)", self._model_box)
         form.addRow("Output folder", output_row)
         form.addRow("Language", self._language_edit)
@@ -184,6 +222,17 @@ class SettingsDialog(QDialog):
         )
         terms_note.setWordWrap(True)
 
+        self._custom_dictionary_edit = QPlainTextEdit(settings.custom_dictionary)
+        self._custom_dictionary_edit.setFixedHeight(70)
+        self._custom_dictionary_edit.setPlaceholderText(
+            "Names, places, book titles that come up often in your own recordings…"
+        )
+        custom_dictionary_note = QLabel(
+            "Your own recurring words - fed into Whisper's `hotwords` parameter, a more direct "
+            "match-bias than the Islamic terms hint above. Never rewrites the transcript."
+        )
+        custom_dictionary_note.setWordWrap(True)
+
         self._vad_threshold_spin = QDoubleSpinBox()
         self._vad_threshold_spin.setRange(0.0, 1.0)
         self._vad_threshold_spin.setSingleStep(0.05)
@@ -225,6 +274,8 @@ class SettingsDialog(QDialog):
         form.addRow("Initial prompt", self._initial_prompt_edit)
         form.addRow("Islamic terms dictionary", self._islamic_terms_edit)
         form.addRow(terms_note)
+        form.addRow("Custom dictionary", self._custom_dictionary_edit)
+        form.addRow(custom_dictionary_note)
         form.addRow(vad_note)
         form.addRow("VAD speech threshold", self._vad_threshold_spin)
         form.addRow("VAD min silence (ms)", self._vad_min_silence_spin)
@@ -247,12 +298,27 @@ class SettingsDialog(QDialog):
         area.setFrameShape(QFrame.Shape.NoFrame)
         return area
 
+    def _resolve_device_for_preset(self) -> str:
+        device_choice = self._device_box.currentData()
+        if device_choice != "auto":
+            return device_choice
+        return "cuda" if cuda_available() else "cpu"
+
+    def _on_preset_or_device_changed(self) -> None:
+        preset_name = self._preset_box.currentData()
+        device = self._resolve_device_for_preset()
+        patience, compute_type = preset_values(preset_name, device)
+        self._patience_spin.setValue(patience)
+        self._compute_type_box.setCurrentText(compute_type)
+
     def _browse_output_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select output folder", self._output_edit.text())
         if folder:
             self._output_edit.setText(folder)
 
     def apply_to(self, settings: Settings) -> None:
+        settings.quality_preset = self._preset_box.currentData()
+        settings.device = self._device_box.currentData()
         settings.model_name = self._model_box.currentText().strip()
         settings.output_folder = self._output_edit.text()
         settings.language = self._language_edit.text().strip() or "ur"
@@ -276,6 +342,7 @@ class SettingsDialog(QDialog):
         settings.repetition_penalty = self._repetition_penalty_spin.value()
         settings.initial_prompt = self._initial_prompt_edit.toPlainText().strip()
         settings.islamic_terms = self._islamic_terms_edit.toPlainText().strip()
+        settings.custom_dictionary = self._custom_dictionary_edit.toPlainText().strip()
         settings.vad_threshold = self._vad_threshold_spin.value()
         settings.vad_min_silence_duration_ms = self._vad_min_silence_spin.value()
         settings.vad_speech_pad_ms = self._vad_speech_pad_spin.value()

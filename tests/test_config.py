@@ -45,6 +45,53 @@ def test_decoding_fingerprint_changes_with_preprocessing_toggle():
     assert fp1 != fp2
 
 
+def test_decoding_fingerprint_changes_with_compute_type():
+    """int8 vs float32 genuinely changes decoded output (quantization), so a
+    resumed checkpoint must not silently mix segments decoded under
+    different compute_type values - see app.core.config module notes.
+    """
+    s = Settings()
+    fp1 = s.decoding_fingerprint()
+    s.compute_type = "float32"
+    fp2 = s.decoding_fingerprint()
+    assert fp1 != fp2
+
+
+def test_effective_device_auto_resolves_via_cuda_available(monkeypatch):
+    s = Settings()
+    assert s.device == "auto"
+    monkeypatch.setattr("app.core.hardware.cuda_available", lambda: True)
+    assert s.effective_device() == "cuda"
+    monkeypatch.setattr("app.core.hardware.cuda_available", lambda: False)
+    assert s.effective_device() == "cpu"
+
+
+def test_effective_device_respects_explicit_override():
+    s = Settings(device="cpu")
+    assert s.effective_device() == "cpu"
+
+
+def test_effective_hotwords_empty_by_default():
+    assert Settings().effective_hotwords() is None
+
+
+def test_effective_hotwords_blank_string_is_none():
+    assert Settings(custom_dictionary="   ").effective_hotwords() is None
+
+
+def test_effective_hotwords_strips_and_returns_text():
+    s = Settings(custom_dictionary="  Maulana Fulan, Khanqah Fulani  ")
+    assert s.effective_hotwords() == "Maulana Fulan, Khanqah Fulani"
+
+
+def test_decoding_fingerprint_changes_with_custom_dictionary():
+    s = Settings()
+    fp1 = s.decoding_fingerprint()
+    s.custom_dictionary = "Maulana Fulan"
+    fp2 = s.decoding_fingerprint()
+    assert fp1 != fp2
+
+
 def test_save_is_atomic_under_real_concurrent_writes(tmp_path, monkeypatch):
     """The bug that actually happened this session: two processes saving
     settings at nearly the same moment left config.json truncated/invalid,

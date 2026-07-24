@@ -20,6 +20,7 @@ from app.core.exporters.output_layout import write_all_outputs
 from app.core.job import JobStatus, TranscriptionJob
 from app.core.model_manager import ModelManager
 from app.core.models import Segment
+from app.core.presets import PRESET_DISPLAY_NAMES
 from app.gui.widgets.audio_player import AudioPlayer
 from app.gui.widgets.file_queue_panel import FileQueuePanel
 from app.gui.widgets.progress_panel import ProgressPanel
@@ -69,7 +70,7 @@ class MainWindow(QMainWindow):
 
         self._build_menu()
         self._wire_signals()
-        self.statusBar().showMessage(f"Model: {self._settings.model_name}  |  Output: {self._settings.output_folder}")
+        self.statusBar().showMessage(self._status_message())
 
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
@@ -184,14 +185,16 @@ class MainWindow(QMainWindow):
         self._queue_panel.select_job(job)  # triggers _on_file_selected, which loads the transcript + audio
 
     # --- settings ------------------------------------------------------------
+    def _status_message(self) -> str:
+        preset_name = PRESET_DISPLAY_NAMES.get(self._settings.quality_preset, self._settings.quality_preset)
+        return f"Model: {self._settings.model_name}  |  Preset: {preset_name}  |  Output: {self._settings.output_folder}"
+
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self._settings, self)
         if dialog.exec():
             dialog.apply_to(self._settings)
             self._settings.save()
-            self.statusBar().showMessage(
-                f"Model: {self._settings.model_name}  |  Output: {self._settings.output_folder}"
-            )
+            self.statusBar().showMessage(self._status_message())
 
     # --- batch control ---------------------------------------------------------
     def _start_batch(self) -> None:

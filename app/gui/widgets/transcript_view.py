@@ -5,13 +5,15 @@ possibly-looped segments.
 
 Segments are rendered exactly as recognized and colored by Whisper's own
 confidence signal, with a separate ⚠ marker for segments the repetition-
-loop detector (app.core.hallucination) flagged - the app itself never
-rewrites anything based on either signal, they're purely for a human to
-check. Double-click editing is the one exception to "never touch the
-text," and deliberately so: it's a human, listening to the actual audio,
-typing what they verified was said - see Segment.corrected_text for how
-that stays distinct from the original recognition rather than silently
-overwriting it.
+loop detector (app.core.hallucination) flagged, and a 🔎 marker for segments
+containing one or more individually low-confidence words (hover for which
+ones and their timestamps) - useful when a single bad word is diluted by an
+otherwise-confident segment average. The app itself never rewrites anything
+based on any of these signals, they're purely for a human to check.
+Double-click editing is the one exception to "never touch the text," and
+deliberately so: it's a human, listening to the actual audio, typing what
+they verified was said - see Segment.corrected_text for how that stays
+distinct from the original recognition rather than silently overwriting it.
 """
 
 from __future__ import annotations
@@ -33,9 +35,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.core.confidence import ConfidenceLevel, classify
+from app.core.confidence import ConfidenceLevel, classify, classify_word
 from app.core.exporters.timecode import format_hms
-from app.core.models import Segment, TranscriptResult
+from app.core.models import Segment, TranscriptResult, Word
 
 _CONFIDENCE_COLORS = {
     ConfidenceLevel.NORMAL: QColor("#e6e6e6"),
@@ -47,6 +49,16 @@ _CORRECTED_BACKGROUND = QColor("#28361f")
 # deceptively HIGH avg_logprob (the model is very "sure" while stuck
 # repeating itself), so it needs its own marker rather than reusing red/orange.
 _HALLUCINATION_BACKGROUND = QColor("#3a2740")
+
+
+def _low_confidence_words(segment: Segment) -> list[Word]:
+    """Individual words worth double-checking, even if the segment's own
+    avg_logprob (an average across the whole segment) looks fine - one bad
+    word can be diluted by an otherwise-confident segment. Empty for older/
+    resumed transcripts or when word_timestamps was off (segment.words == ()),
+    which is not an error, just nothing to flag at word granularity.
+    """
+    return [w for w in segment.words if classify_word(w.probability) != ConfidenceLevel.NORMAL]
 
 
 class TranscriptView(QWidget):
@@ -127,7 +139,13 @@ class TranscriptView(QWidget):
     def _passes_review_filter(self, segment: Segment) -> bool:
         if not self._review_mode:
             return True
-        return classify(segment.avg_logprob) != ConfidenceLevel.NORMAL or segment.hallucination_pattern is not None
+        return (
+            classify(segment.avg_logprob) != ConfidenceLevel.NORMAL
+            or segment.hallucination_pattern is not None
+            # Catches a bad word whose effect is diluted by an otherwise-
+            # confident segment average - see _low_confidence_words.
+            or bool(_low_confidence_words(segment))
+        )
 
     def _on_review_toggled(self, checked: bool) -> None:
         self._review_mode = checked
@@ -155,9 +173,12 @@ class TranscriptView(QWidget):
         thousands-of-segments-long) list.
         """
         level = classify(segment.avg_logprob)
+        low_conf_words = _low_confidence_words(segment)
         marker = "✎ " if segment.is_corrected else ""  # pencil icon
         if segment.hallucination_pattern:
             marker += "⚠ "  # possible stuck repetition loop
+        if low_conf_words:
+            marker += "🔎 "  # one or more specific words worth double-checking
         item.setText(f"{marker}[{format_hms(segment.start)}]  {segment.display_text}")
         item.setData(Qt.ItemDataRole.UserRole, segment.start)
         item.setForeground(_CONFIDENCE_COLORS[level])
@@ -171,6 +192,9 @@ class TranscriptView(QWidget):
         tooltip_lines = []
         if level != ConfidenceLevel.NORMAL:
             tooltip_lines.append(f"avg_logprob={segment.avg_logprob:.2f}  no_speech_prob={segment.no_speech_prob:.2f}")
+        if low_conf_words:
+            word_list = ", ".join(f"[{format_hms(w.start)}] {w.text.strip()}" for w in low_conf_words)
+            tooltip_lines.append(f"Low-confidence word(s) - worth double-checking: {word_list}")
         if segment.hallucination_pattern:
             tooltip_lines.append(
                 f"Possible stuck repetition loop: {segment.hallucination_pattern!r} repeats several times in a row.\n"

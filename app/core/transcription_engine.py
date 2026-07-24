@@ -54,6 +54,8 @@ def _build_params(settings: Settings) -> TranscriptionParams:
         vad_max_speech_duration_s=settings.vad_max_speech_duration_s,
         compute_type=settings.compute_type,
         threads=settings.threads,
+        device=settings.effective_device(),
+        hotwords=settings.effective_hotwords(),
     )
 
 
@@ -90,7 +92,9 @@ class TranscriptionEngine:
             )
             on_stage(stage_message, True)
 
-        model = self._model_manager.get_model(settings.model_name, settings.compute_type, settings.threads)
+        model = self._model_manager.get_model(
+            settings.model_name, settings.compute_type, settings.threads, device=settings.effective_device()
+        )
         if on_stage is not None:
             on_stage("Transcribing…", False)
 
@@ -116,6 +120,11 @@ class TranscriptionEngine:
                 # repeating the same phrase."
                 temperature=settings.effective_temperature(),
                 initial_prompt=settings.effective_initial_prompt(),
+                # A separate mechanism from initial_prompt above: biases decoding
+                # directly toward these exact phrases rather than just providing
+                # context - better suited to proper nouns (names, places). Has no
+                # effect if `prefix` is set, which this app never does.
+                hotwords=settings.effective_hotwords(),
                 vad_filter=settings.vad_filter,
                 vad_parameters=settings.effective_vad_parameters(),
                 condition_on_previous_text=settings.condition_on_previous_text,
