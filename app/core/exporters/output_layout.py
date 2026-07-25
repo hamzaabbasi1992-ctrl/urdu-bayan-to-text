@@ -9,8 +9,8 @@ inherently timestamped already. .json is the full structured record
 (segments, words, confidence, params) and .docx is a timestamped Word
 document for reading/printing.
 
-`folder_name` is *not* always just the filename stem - see
-`_output_folder_name` for why that alone isn't safe.
+The per-file folder is *not* always just the filename stem, and may be
+nested under a year-level folder too - see `_output_subpath` for why.
 """
 
 from __future__ import annotations
@@ -30,8 +30,9 @@ from app.core.exporters.vtt_exporter import export_vtt
 from app.core.models import TranscriptResult
 
 
-def _output_folder_name(source_path: Path) -> str:
-    """A human-readable, collision-resistant base name for this file's outputs.
+def _output_subpath(source_path: Path) -> Path:
+    """A human-readable, collision-resistant, possibly-nested path (relative
+    to the output root) for this file's outputs.
 
     Bayan audio is very often named generically - literally "Bayan.mp3" is
     reused across many different date folders in real archives (e.g.
@@ -40,31 +41,44 @@ def _output_folder_name(source_path: Path) -> str:
     each successive one silently overwriting the last. Prefixing with the
     parent folder name (typically the date/night) disambiguates in the
     common case and is more useful to read besides.
+
+    Real archives usually go one level deeper still - a year folder above
+    the date/night folder (e.g. "Itikaf 2023/21st Shab/Bayan.mp3") - so the
+    grandparent folder becomes its own nesting level too, whenever it adds
+    real information (non-empty, and not just repeating the parent/stem).
+    This mirrors the source archive's own organization in the output, so
+    output never needs manual folder-juggling to keep years from mixing.
     """
-    parent_name = source_path.parent.name
+    parent = source_path.parent
+    parent_name = parent.name
     stem = source_path.stem
-    if parent_name and parent_name.lower() != stem.lower():
-        return f"{parent_name} - {stem}"
-    return stem
+    leaf = f"{parent_name} - {stem}" if parent_name and parent_name.lower() != stem.lower() else stem
+
+    grandparent_name = parent.parent.name  # "" for a drive root - no false nesting there
+    if grandparent_name and grandparent_name.lower() not in (parent_name.lower(), stem.lower()):
+        return Path(grandparent_name) / leaf
+    return Path(leaf)
 
 
-def _resolve_output_folder(output_root: Path, folder_name: str, source_path: Path) -> Path:
+def _resolve_output_folder(output_root: Path, subpath: Path, source_path: Path) -> Path:
     """Find (creating if needed) the right output folder for `source_path`.
 
-    Belt-and-suspenders on top of `_output_folder_name`: if the computed
-    folder name is *still* already in use by a different source file (an
-    edge case `_output_folder_name` can't rule out - e.g. two different
-    years' recordings both organized under a folder literally named "21st
-    Shab"), this appends " (2)", " (3)", ... rather than silently
-    overwriting someone else's transcript. Re-running the *same* file
-    (matching source path) is treated as an intentional overwrite, not a
-    collision.
+    Belt-and-suspenders on top of `_output_subpath`: if the computed leaf
+    folder is *still* already in use by a different source file (an edge
+    case `_output_subpath` can't rule out - e.g. two different top-level
+    archives both organized under a folder literally named "21st Shab" with
+    no distinguishing year above it either), this appends " (2)", " (3)",
+    ... rather than silently overwriting someone else's transcript.
+    Re-running the *same* file (matching source path) is treated as an
+    intentional overwrite, not a collision. Only the leaf component gets
+    the numbered suffix - any year-level prefix passes through unchanged.
     """
     stem = source_path.stem
-    candidate_name = folder_name
+    *prefix_parts, leaf_name = subpath.parts
+    candidate_leaf = leaf_name
     suffix = 2
     while True:
-        candidate = output_root / candidate_name
+        candidate = output_root.joinpath(*prefix_parts, candidate_leaf)
         existing_json = candidate / f"{stem}.json"
         if not existing_json.exists():
             return candidate
@@ -74,7 +88,7 @@ def _resolve_output_folder(output_root: Path, folder_name: str, source_path: Pat
             existing_source = None
         if existing_source is None or Path(existing_source).resolve() == source_path.resolve():
             return candidate
-        candidate_name = f"{folder_name} ({suffix})"
+        candidate_leaf = f"{leaf_name} ({suffix})"
         suffix += 1
 
 
@@ -82,7 +96,7 @@ def write_all_outputs(result: TranscriptResult, output_root: Path) -> Path:
     """Write every export format for `result` into a per-file folder; return that folder."""
     source_path = Path(result.source_path)
     stem = source_path.stem
-    folder = _resolve_output_folder(output_root, _output_folder_name(source_path), source_path)
+    folder = _resolve_output_folder(output_root, _output_subpath(source_path), source_path)
     folder.mkdir(parents=True, exist_ok=True)
 
     export_raw_txt(result, folder / f"{stem}.txt")

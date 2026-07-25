@@ -4,7 +4,7 @@ from pathlib import Path
 import orjson
 
 from app.core.exporters.json_exporter import export_json, load_json
-from app.core.exporters.output_layout import _output_folder_name, write_all_outputs
+from app.core.exporters.output_layout import _output_subpath, write_all_outputs
 from app.core.exporters.raw_txt_exporter import export_raw_txt
 from app.core.exporters.txt_exporter import export_formatted_txt
 from tests.conftest import make_result, make_segment
@@ -115,9 +115,24 @@ def test_all_eight_formats_are_written(tmp_path, sample_params):
 def test_output_folder_name_disambiguates_by_parent_folder():
     p1 = Path(r"E:\KHANQAH\AITIKAAF BAYANAT\Itikaf 2023\21st Shab\Bayan.mp3")
     p2 = Path(r"E:\KHANQAH\AITIKAAF BAYANAT\Itikaf 2023\22nd Shab\Bayan.mp3")
-    assert _output_folder_name(p1) == "21st Shab - Bayan"
-    assert _output_folder_name(p2) == "22nd Shab - Bayan"
-    assert _output_folder_name(p1) != _output_folder_name(p2)
+    assert _output_subpath(p1) != _output_subpath(p2)
+
+
+def test_output_subpath_nests_by_year_then_night():
+    """Real archives usually go year/night/file - the year folder becomes
+    its own nesting level so output stays organized without ever needing
+    to change the output folder by hand."""
+    p1 = Path(r"E:\KHANQAH\AITIKAAF BAYANAT\Itikaf 2023\21st Shab\Bayan.mp3")
+    p2 = Path(r"E:\KHANQAH\AITIKAAF BAYANAT\Itikaf_2022\all 10\Bayan 21.mp3")
+    assert _output_subpath(p1) == Path("Itikaf 2023") / "21st Shab - Bayan"
+    assert _output_subpath(p2) == Path("Itikaf_2022") / "all 10 - Bayan 21"
+
+
+def test_output_subpath_falls_back_to_single_level_with_no_meaningful_grandparent():
+    """A file directly under a drive root has no grandparent folder at all -
+    must not error, and must match the pre-nesting single-level behavior."""
+    assert _output_subpath(Path(r"C:\Bayan.mp3")) == Path("Bayan")
+    assert _output_subpath(Path(r"C:\SomeFolder\Bayan.mp3")) == Path("SomeFolder - Bayan")
 
 
 def test_two_same_named_files_never_collide_on_disk(tmp_path, sample_params):

@@ -179,6 +179,15 @@ def test_save_load_round_trip_dictionary_check(tmp_path, monkeypatch):
     assert loaded.enable_dictionary_check is True
 
 
+def test_save_load_round_trip_last_browse_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.core.config.config_file", lambda: tmp_path / "config.json")
+    s = Settings(last_browse_folder=r"E:\KHANQAH\AITIKAAF BAYANAT")
+    s.save()
+
+    loaded = Settings.load()
+    assert loaded.last_browse_folder == r"E:\KHANQAH\AITIKAAF BAYANAT"
+
+
 def test_load_tolerates_unknown_old_fields(tmp_path, monkeypatch):
     """A config.json from an older version of the app (extra/removed
     fields) must not crash loading - unknown keys are just ignored."""

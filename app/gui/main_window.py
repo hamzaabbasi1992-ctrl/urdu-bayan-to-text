@@ -21,6 +21,7 @@ from app.core.job import JobStatus, TranscriptionJob
 from app.core.model_manager import ModelManager
 from app.core.models import Segment
 from app.core.presets import PRESET_DISPLAY_NAMES
+from app.core.queue_store import load_queue, save_queue
 from app.gui.widgets.audio_player import AudioPlayer
 from app.gui.widgets.file_queue_panel import FileQueuePanel
 from app.gui.widgets.progress_panel import ProgressPanel
@@ -43,10 +44,12 @@ class MainWindow(QMainWindow):
 
         self._model_manager = ModelManager()
         self._checkpoints = CheckpointStore()
-        self._jobs: list[TranscriptionJob] = []
+        self._jobs: list[TranscriptionJob] = load_queue()
         self._worker: TranscriptionWorker | None = None
 
         self._queue_panel = FileQueuePanel()
+        self._queue_panel.set_browse_folder(self._settings.last_browse_folder)
+        self._queue_panel.set_jobs(self._jobs)
         self._progress_panel = ProgressPanel()
         self._transcript_view = TranscriptView()
         self._transcript_view.set_dictionary_settings(
@@ -87,6 +90,7 @@ class MainWindow(QMainWindow):
         self._queue_panel.remove_selected_requested.connect(self._on_remove_selected)
         self._queue_panel.clear_requested.connect(self._on_clear_all)
         self._queue_panel.file_selected.connect(self._on_file_selected)
+        self._queue_panel.browse_folder_changed.connect(self._on_browse_folder_changed)
 
         self._progress_panel.start_requested.connect(self._start_batch)
         self._progress_panel.pause_requested.connect(self._pause_batch)
@@ -97,6 +101,13 @@ class MainWindow(QMainWindow):
         self._transcript_view.save_requested.connect(self._on_save_corrections)
 
     # --- queue management ---------------------------------------------------
+    def _save_queue(self) -> None:
+        """Persist which files are queued and their status, so a crash or an
+        accidental window close doesn't lose the whole batch - separate from
+        (and in addition to) the per-file segment checkpoint, which already
+        survives this on its own."""
+        save_queue(self._jobs)
+
     def _on_files_added(self, paths: list[Path]) -> None:
         existing = {job.source_path for job in self._jobs}
         for path in paths:
@@ -105,16 +116,23 @@ class MainWindow(QMainWindow):
             self._jobs.append(TranscriptionJob(source_path=path))
             existing.add(path)
         self._queue_panel.set_jobs(self._jobs)
+        self._save_queue()
+
+    def _on_browse_folder_changed(self, folder: str) -> None:
+        self._settings.last_browse_folder = folder
+        self._settings.save()
 
     def _on_remove_selected(self, rows: list[int]) -> None:
         for row in rows:
             if 0 <= row < len(self._jobs):
                 del self._jobs[row]
         self._queue_panel.set_jobs(self._jobs)
+        self._save_queue()
 
     def _on_clear_all(self) -> None:
         self._jobs = []
         self._queue_panel.set_jobs(self._jobs)
+        self._save_queue()
 
     def _on_file_selected(self, job: TranscriptionJob | None) -> None:
         self._transcript_view.show_result(job.result if job else None)
@@ -186,6 +204,7 @@ class MainWindow(QMainWindow):
         self._jobs.append(job)
         self._queue_panel.set_jobs(self._jobs)
         self._queue_panel.select_job(job)  # triggers _on_file_selected, which loads the transcript + audio
+        self._save_queue()
 
     # --- settings ------------------------------------------------------------
     def _status_message(self) -> str:
@@ -223,6 +242,7 @@ class MainWindow(QMainWindow):
             job.started_at = None
             job.finished_at = None
         self._queue_panel.set_jobs(self._jobs)
+        self._save_queue()
 
         try:
             Path(self._settings.output_folder).mkdir(parents=True, exist_ok=True)
@@ -253,6 +273,7 @@ class MainWindow(QMainWindow):
 
     def _on_job_updated(self, job: TranscriptionJob) -> None:
         self._queue_panel.refresh_job(job)
+        self._save_queue()
         if job.status == JobStatus.RUNNING:
             self._progress_panel.update_job(job)
         elif job.status == JobStatus.DONE and self._queue_panel.current_selected_job() is job:
@@ -294,6 +315,19 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override signature
         if self._worker is not None and self._worker.isRunning():
+            answer = QMessageBox.question(
+                self,
+                "Transcription in progress",
+                "A transcription is still running. Close anyway?\n\n"
+                "Your progress is checkpointed, so nothing is lost - the current file will "
+                "resume from where it stopped the next time you run it.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+
             # Cancel only takes effect between segments (see JobControl.checkpoint),
             # so a single long segment (large beam_size, long audio) can take
             # more than a few seconds to actually stop. A short fixed wait()

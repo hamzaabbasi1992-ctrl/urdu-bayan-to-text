@@ -1,5 +1,21 @@
 @echo off
 setlocal
+
+REM If Windows Terminal is installed, hand off to it - it displays Urdu/
+REM Arabic text correctly (proper right-to-left shaping), unlike the classic
+REM console host. WT_SESSION is set automatically by Windows Terminal for
+REM anything it hosts, so this only relaunches once: the second time through
+REM (now running inside the new Windows Terminal window) WT_SESSION is
+REM already defined and this block is skipped. If Windows Terminal isn't
+REM installed, this is a no-op and everything continues exactly as before.
+if not defined WT_SESSION (
+    where wt.exe >nul 2>nul
+    if not errorlevel 1 (
+        start "" wt.exe -d "%~dp0" cmd /c "%~f0"
+        exit /b 0
+    )
+)
+
 cd /d "%~dp0"
 
 set VENV_DIR=.venv

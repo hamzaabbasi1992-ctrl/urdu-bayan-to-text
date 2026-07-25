@@ -32,6 +32,10 @@ def config_file() -> Path:
     return app_data_dir() / "config.json"
 
 
+def queue_file() -> Path:
+    return app_data_dir() / "queue.json"
+
+
 def logs_dir() -> Path:
     path = app_data_dir() / "logs"
     path.mkdir(parents=True, exist_ok=True)

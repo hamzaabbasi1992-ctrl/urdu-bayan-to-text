@@ -49,12 +49,14 @@ class FileQueuePanel(QWidget):
     remove_selected_requested = Signal(list)  # list[int] row indices
     clear_requested = Signal()
     file_selected = Signal(object)  # TranscriptionJob | None
+    browse_folder_changed = Signal(str)  # emitted after a successful pick, for MainWindow to persist
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAcceptDrops(True)
         self._jobs: list[TranscriptionJob] = []
         self._current_job: TranscriptionJob | None = None
+        self._browse_folder = ""
 
         extensions = ", ".join(sorted(SUPPORTED_EXTENSIONS))
         self._drop_label = QLabel(f"Drag audio files or a folder here\n({extensions})")
@@ -97,14 +99,28 @@ class FileQueuePanel(QWidget):
         event.acceptProposedAction()
 
     # --- intake ------------------------------------------------------------
+    def set_browse_folder(self, folder: str) -> None:
+        """Called once by MainWindow after Settings loads, so the pickers
+        below reopen where the user left off rather than an OS default."""
+        self._browse_folder = folder
+
+    def _remember_browse_folder(self, folder: str) -> None:
+        self._browse_folder = folder
+        self.browse_folder_changed.emit(folder)
+
     def _pick_files(self) -> None:
         patterns = " ".join(f"*{ext}" for ext in sorted(SUPPORTED_EXTENSIONS))
-        files, _ = QFileDialog.getOpenFileNames(self, "Select audio files", "", f"Audio files ({patterns})")
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Select audio files", self._browse_folder, f"Audio files ({patterns})"
+        )
+        if files:
+            self._remember_browse_folder(str(Path(files[0]).parent))
         self._emit_collected([Path(f) for f in files])
 
     def _pick_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Select folder")
+        folder = QFileDialog.getExistingDirectory(self, "Select folder", self._browse_folder)
         if folder:
+            self._remember_browse_folder(folder)
             self._emit_collected([Path(folder)])
 
     def _emit_collected(self, paths: list[Path]) -> None:

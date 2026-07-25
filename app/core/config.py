@@ -9,12 +9,11 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
-import time
 from dataclasses import asdict, dataclass, field, fields
 
 import orjson
 
+from app.core.atomic_file import read_bytes_with_retry, write_bytes_atomic
 from app.core.paths import config_file, default_output_dir
 
 #: Shipped as the default hint dictionary - editable by the user in Settings.
@@ -134,6 +133,9 @@ class Settings:
     output_folder: str = field(default_factory=lambda: str(default_output_dir()))
     window_width: int = 1150
     window_height: int = 760
+    # Remembered so the "Add Files…"/"Add Folder…" pickers reopen where the
+    # user left off, instead of always starting from the OS default location.
+    last_browse_folder: str = ""
 
     def effective_initial_prompt(self) -> str | None:
         """Combine the free-text prompt and the terminology dictionary hints.
@@ -218,44 +220,10 @@ class Settings:
         return "|".join(str(p) for p in parts)
 
     def save(self) -> None:
-        """Write config.json atomically.
-
-        `Path.write_bytes()` alone truncates the file immediately, then
-        writes - if a second process (this app has had multiple instances
-        running concurrently more than once this session) calls save() at
-        the same moment, one process can end up reading a half-written,
-        invalid file. `load()` used to silently fall back to *all* defaults
-        in that case, which is exactly what happened once already this
-        session (the output folder and window size both reverted at once -
-        the tell that it was a full reset, not a deliberate change).
-
-        Writing to a per-call-unique temp file and renaming it into place
-        is atomic on Windows/NTFS, so a concurrent reader only ever sees
-        the old complete file or the new complete file, never a partial
-        one. The temp name includes the PID and thread id specifically so
-        two concurrent *writers* never collide on the same temp file
-        either (not just readers vs. writers). The retry loop covers a
-        second, distinct Windows quirk found while actually testing this
-        under real concurrency: os.replace() can transiently raise
-        PermissionError if another process has the destination open for
-        reading at that exact instant (Windows locks files on read in a
-        way POSIX doesn't) - the window is a read-then-close, typically
-        sub-millisecond, so a short retry is enough.
-        """
-        path = config_file()
-        temp_path = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
-        temp_path.write_bytes(orjson.dumps(asdict(self), option=orjson.OPT_INDENT_2))
-        try:
-            for attempt in range(10):
-                try:
-                    os.replace(temp_path, path)
-                    return
-                except PermissionError:
-                    if attempt == 9:
-                        raise
-                    time.sleep(0.02)
-        finally:
-            temp_path.unlink(missing_ok=True)
+        """Write config.json atomically - see app.core.atomic_file for why
+        this matters (a real, previously-hit corruption bug from multiple
+        app instances writing concurrently)."""
+        write_bytes_atomic(config_file(), orjson.dumps(asdict(self), option=orjson.OPT_INDENT_2))
 
     @classmethod
     def load(cls) -> "Settings":
@@ -265,7 +233,7 @@ class Settings:
             settings.save()
             return settings
 
-        raw_bytes = cls._read_with_retry(path)
+        raw_bytes = read_bytes_with_retry(path)
         try:
             raw = orjson.loads(raw_bytes)
         except orjson.JSONDecodeError as exc:
@@ -278,19 +246,3 @@ class Settings:
         known = {f.name for f in fields(cls)}
         filtered = {k: v for k, v in raw.items() if k in known}
         return cls(**filtered)
-
-    @staticmethod
-    def _read_with_retry(path, attempts: int = 10) -> bytes:
-        """`save()`'s atomic rename can transiently deny a concurrent
-        read (found empirically under real concurrent load/save testing -
-        Windows can briefly lock a file mid-rename in a way POSIX doesn't).
-        The window is tiny, so a short retry is enough; if it's still
-        failing after these attempts, let the real error surface.
-        """
-        for attempt in range(attempts):
-            try:
-                return path.read_bytes()
-            except PermissionError:
-                if attempt == attempts - 1:
-                    raise
-                time.sleep(0.02)
