@@ -39,3 +39,30 @@ def ensure_bundled_ffmpeg_on_path() -> None:
     bundled_bin = app_root() / "tools" / "ffmpeg" / "bin"
     if bundled_bin.is_dir():
         os.environ["PATH"] = str(bundled_bin) + os.pathsep + os.environ.get("PATH", "")
+
+
+def ensure_cuda_dll_directories() -> None:
+    """Register any pip-installed NVIDIA CUDA library directories (e.g. from
+    the optional `nvidia-cublas-cu12` package) so CTranslate2's own DLL
+    loading can find them.
+
+    CTranslate2 bundles cuDNN but not cuBLAS - GPU inference needs
+    cublas64_12.dll from a separately pip-installed nvidia-*-cu12 package,
+    which CTranslate2 has no way to know the location of on its own. Must
+    run before `ctranslate2` is imported anywhere, since
+    `os.add_dll_directory` only affects DLL loads that happen after it's
+    called. A no-op if no such package is installed (e.g. CPU-only setups).
+    """
+    if sys.platform != "win32":
+        return
+    import site
+
+    for site_dir in site.getsitepackages():
+        nvidia_dir = Path(site_dir) / "nvidia"
+        if not nvidia_dir.is_dir():
+            continue
+        for bin_dir in nvidia_dir.glob("*/bin"):
+            try:
+                os.add_dll_directory(str(bin_dir))
+            except OSError:
+                pass

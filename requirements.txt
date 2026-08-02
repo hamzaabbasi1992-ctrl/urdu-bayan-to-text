@@ -7,6 +7,10 @@ python-docx>=1.1.2
 orjson>=3.10.0
 tqdm>=4.66.0
 anthropic>=0.120.0
+# CTranslate2 bundles cuDNN but not cuBLAS - GPU transcription needs this for
+# cublas64_12.dll. See app.bootstrap.ensure_cuda_dll_directories. Harmless
+# (and its DLLs simply go unused) on a CPU-only machine.
+nvidia-cublas-cu12>=12.0.0
 # Only needed for ModelManager's on-the-fly CTranslate2 conversion fallback
 # (e.g. the "large-v3-urdu-full" model or a custom, unconverted HF repo) -
 # see app.core.model_manager._convert_transformers_model.

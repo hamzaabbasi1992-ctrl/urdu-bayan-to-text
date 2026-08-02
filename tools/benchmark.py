@@ -31,9 +31,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.bootstrap import ensure_bundled_ffmpeg_on_path  # noqa: E402
+from app.bootstrap import ensure_bundled_ffmpeg_on_path, ensure_cuda_dll_directories  # noqa: E402
 
 ensure_bundled_ffmpeg_on_path()
+ensure_cuda_dll_directories()
 
 from app.core.config import Settings  # noqa: E402
 from app.core.control import JobControl  # noqa: E402

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import sys
 
-from app.bootstrap import ensure_bundled_ffmpeg_on_path
+from app.bootstrap import ensure_bundled_ffmpeg_on_path, ensure_cuda_dll_directories
 
 ensure_bundled_ffmpeg_on_path()
+ensure_cuda_dll_directories()
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 

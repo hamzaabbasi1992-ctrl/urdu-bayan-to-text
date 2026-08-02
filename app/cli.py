@@ -11,9 +11,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from app.bootstrap import ensure_bundled_ffmpeg_on_path
+from app.bootstrap import ensure_bundled_ffmpeg_on_path, ensure_cuda_dll_directories
 
 ensure_bundled_ffmpeg_on_path()
+ensure_cuda_dll_directories()
 
 from app.core.checkpoint_store import CheckpointStore  # noqa: E402
 from app.core.config import Settings  # noqa: E402

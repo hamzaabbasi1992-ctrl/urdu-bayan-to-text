@@ -54,6 +54,17 @@ a = Analysis(  # noqa: F821
         # for a feature most users won't touch. That model only works when
         # running from source via Start.bat (which pip-installs them from
         # requirements.txt); the packaged .exe doesn't carry them.
+        #
+        # ALSO NOT included: nvidia-cublas-cu12's cublas64_12.dll (see
+        # app.bootstrap.ensure_cuda_dll_directories and requirements.txt) -
+        # needed for GPU transcription on ANY model, not just the fallback
+        # above, but hiddenimports can't pull in a bare DLL like this since
+        # nothing imports it as a Python module; PyInstaller's `binaries=`
+        # would be the way in, deliberately not done here yet since it's a
+        # ~550MB add to every install. Until that's decided, the packaged
+        # .exe's GPU path only works on machines that already have cuBLAS
+        # available system-wide (e.g. a full CUDA Toolkit install) - running
+        # from source via Start.bat is the reliable GPU path today.
     ],
     hookspath=[],
     hooksconfig={},
