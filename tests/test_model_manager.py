@@ -49,3 +49,47 @@ def test_get_model_defaults_to_cpu_device():
         manager = ModelManager()
         manager.get_model("large-v3-urdu", "int8", 4)
         assert mock_whisper.call_args.kwargs["device"] == "cpu"
+
+
+def test_get_model_converts_at_the_requested_compute_type(tmp_path):
+    """large-v3-urdu-full (see model_registry.py) resolves to an unconverted
+    transformers repo, so the direct WhisperModel load always fails and the
+    on-the-fly conversion fallback runs - and it must convert at the caller's
+    own compute_type, not a hardcoded quantization, or a GPU/Best run would
+    silently get a lower-precision model than it asked for.
+    """
+    with (
+        patch("app.core.model_manager.WhisperModel", side_effect=[RuntimeError("not CT2"), "loaded-model"]) as mock_whisper,
+        patch("app.core.model_manager.model_cache_dir", return_value=tmp_path),
+        patch("ctranslate2.converters.TransformersConverter") as mock_converter_cls,
+    ):
+        manager = ModelManager()
+        result = manager.get_model("large-v3-urdu-full", "float16", 4, device="cuda")
+
+        assert result == "loaded-model"
+        mock_converter_cls.assert_called_once_with("kingabzpro/whisper-large-v3-urdu")
+        convert_call = mock_converter_cls.return_value.convert
+        convert_call.assert_called_once()
+        output_dir = convert_call.call_args.args[0]
+        assert output_dir.endswith("kingabzpro__whisper-large-v3-urdu-ct2-float16")
+        assert convert_call.call_args.kwargs["quantization"] == "float16"
+
+        second_load_kwargs = mock_whisper.call_args.kwargs
+        assert second_load_kwargs["compute_type"] == "float16"
+        assert second_load_kwargs["device"] == "cuda"
+
+
+def test_get_model_conversion_reuses_existing_output_dir(tmp_path):
+    cached = tmp_path / "kingabzpro__whisper-large-v3-urdu-ct2-float16"
+    cached.mkdir()
+    (cached / "model.bin").write_text("already converted")
+
+    with (
+        patch("app.core.model_manager.WhisperModel", side_effect=[RuntimeError("not CT2"), "loaded-model"]),
+        patch("app.core.model_manager.model_cache_dir", return_value=tmp_path),
+        patch("ctranslate2.converters.TransformersConverter") as mock_converter_cls,
+    ):
+        manager = ModelManager()
+        manager.get_model("large-v3-urdu-full", "float16", 4, device="cuda")
+
+        mock_converter_cls.assert_not_called()

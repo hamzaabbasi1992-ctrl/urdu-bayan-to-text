@@ -7,3 +7,8 @@ python-docx>=1.1.2
 orjson>=3.10.0
 tqdm>=4.66.0
 anthropic>=0.120.0
+# Only needed for ModelManager's on-the-fly CTranslate2 conversion fallback
+# (e.g. the "large-v3-urdu-full" model or a custom, unconverted HF repo) -
+# see app.core.model_manager._convert_transformers_model.
+transformers>=4.40.0
+torch>=2.0.0

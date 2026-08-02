@@ -47,6 +47,13 @@ a = Analysis(  # noqa: F821
         "pydub",
         "orjson",
         "anthropic",
+        # NOT included: transformers/torch. They're only used by
+        # ModelManager's lazy on-the-fly-conversion fallback (the
+        # "large-v3-urdu-full" model, or a custom unconverted HF repo) - real
+        # dependencies, hundreds of MB each, that would bloat every install
+        # for a feature most users won't touch. That model only works when
+        # running from source via Start.bat (which pip-installs them from
+        # requirements.txt); the packaged .exe doesn't carry them.
     ],
     hookspath=[],
     hooksconfig={},

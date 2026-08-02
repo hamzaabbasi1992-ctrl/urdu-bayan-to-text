@@ -5,11 +5,13 @@ most recently loaded model in memory and only reloads when the requested
 model name or compute settings actually change (e.g. switching files in a
 batch never triggers a reload).
 
-For the seven models this app ships with, `resolve_model_id` always returns
-an id that is already in CTranslate2 format, so the direct load path is all
-that is normally exercised. The conversion fallback exists purely so a user
-who later points Settings at an arbitrary, unconverted Hugging Face
-transformers repo isn't stuck - it is not on the default code path and only
+For most models this app ships with, `resolve_model_id` returns an id
+that's already in CTranslate2 format, so the direct load path is all that's
+normally exercised. The conversion fallback handles the rest: "large-v3-urdu-full"
+(see model_registry.py) deliberately resolves to an unconverted transformers
+checkpoint so it always gets freshly converted at the caller's own
+compute_type, and a user can also point Settings at any arbitrary,
+unconverted Hugging Face transformers repo. Either way this path only
 imports `ctranslate2`'s converter (and, transitively, `transformers`/`torch`)
 when actually needed.
 """
@@ -70,7 +72,7 @@ class ModelManager:
                 direct_load_error,
             )
             try:
-                converted_dir = self._convert_transformers_model(repo_id)
+                converted_dir = self._convert_transformers_model(repo_id, compute_type)
             except Exception as conversion_error:  # noqa: BLE001
                 # Both error messages matter here: the fallback failing (e.g.
                 # a missing optional dependency) is often a completely
@@ -91,16 +93,26 @@ class ModelManager:
             )
 
     @staticmethod
-    def _convert_transformers_model(repo_id: str):
-        """Convert a HF transformers Whisper checkpoint to a local CTranslate2 model."""
+    def _convert_transformers_model(repo_id: str, compute_type: str):
+        """Convert a HF transformers Whisper checkpoint to a local CTranslate2 model.
+
+        Converts at `compute_type` (CTranslate2's quantization vocabulary -
+        "int8"/"float16"/"float32" - matches Settings.compute_type exactly),
+        so a GPU run with the Best preset gets a real float16 model rather
+        than float16 compute layered on top of someone else's int8 weights.
+        Cached per (repo, quantization) since the same repo may be loaded at
+        different precisions across devices/presets.
+        """
         from ctranslate2.converters import TransformersConverter  # lazy: optional heavy deps
 
         safe_name = repo_id.replace("/", "__")
-        output_dir = model_cache_dir() / f"{safe_name}-ct2-int8"
+        output_dir = model_cache_dir() / f"{safe_name}-ct2-{compute_type}"
         if output_dir.exists() and any(output_dir.iterdir()):
             return output_dir
 
-        _LOGGER.info("Converting %r to CTranslate2 int8 at %s (one-time, may take a while)", repo_id, output_dir)
+        _LOGGER.info(
+            "Converting %r to CTranslate2 (%s) at %s (one-time, may take a while)", repo_id, compute_type, output_dir
+        )
         converter = TransformersConverter(repo_id)
-        converter.convert(str(output_dir), quantization="int8")
+        converter.convert(str(output_dir), quantization=compute_type)
         return output_dir
