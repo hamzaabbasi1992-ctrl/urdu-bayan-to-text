@@ -19,3 +19,9 @@ packaging/output/
 
 # Operational logs from running batches - not project source
 *.log
+
+# Generated transcription output - real user data, not project source
+output Urdu Bayan To text/
+
+# Ad-hoc dev/testing screenshots - not project source
+app_screenshot*.png

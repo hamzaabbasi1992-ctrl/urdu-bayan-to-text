@@ -35,11 +35,12 @@ def test_unknown_preset_name_raises():
 
 
 def test_recommend_preset_on_this_real_machine():
-    """This machine is confirmed CPU-only, so the recommendation must be
-    Balanced, not Best - see test_hardware.py for the underlying check."""
+    """This machine (Dell Precision 7750) has a real GPU, so the
+    recommendation must be Best - see test_hardware.py for the underlying
+    check."""
     name, reason = recommend_preset()
-    assert name == BALANCED
-    assert "No GPU" in reason
+    assert name == BEST
+    assert "GPU detected" in reason
 
 
 def test_recommend_preset_with_gpu(monkeypatch):
