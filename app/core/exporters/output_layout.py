@@ -128,6 +128,26 @@ def write_all_outputs(result: TranscriptResult, output_root: Path, name_override
     return folder
 
 
+_OUTPUT_SUFFIXES = (".formatted.txt", ".timestamps.txt", ".txt", ".docx", ".srt", ".vtt", ".tsv", ".json")
+
+
+def find_json_for_dropped_file(dropped: Path) -> Path | None:
+    """Given any one of write_all_outputs' sibling files (.txt, .docx, .srt,
+    ...) - or the .json itself - find the matching .json in the same
+    folder. Used when a user drags a finished transcript's output file
+    into the app to reopen it for review, instead of using File -> Open
+    Transcript. Checks the longest suffix first so "X.formatted.txt"
+    resolves to "X.json", not the wrong "X.formatted.json".
+    """
+    name = dropped.name
+    for suffix in _OUTPUT_SUFFIXES:
+        if name.endswith(suffix):
+            base = name[: -len(suffix)]
+            candidate = dropped.parent / f"{base}.json"
+            return candidate if candidate.exists() else None
+    return None
+
+
 def rename_output_folder(folder: Path, old_stem: str, new_name: str) -> Path:
     """Rename an already-written output folder - and every file in it whose
     name starts with `old_stem` - to `new_name`. Used when a user renames a

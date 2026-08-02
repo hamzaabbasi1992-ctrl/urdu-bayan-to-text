@@ -27,6 +27,7 @@ original recognition rather than silently overwriting it.
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
@@ -90,9 +91,11 @@ def _unknown_dictionary_words(segment: Segment, enabled: bool, extra_words: froz
 class TranscriptView(QWidget):
     segment_clicked = Signal(float)  # seconds
     save_requested = Signal()
+    open_transcript_requested = Signal(object)  # Path - a file dropped onto this view
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setAcceptDrops(True)
         self._segments: list[Segment] = []
         self._visible_indices: list[int] = []  # row -> index into self._segments
         self._last_match_row = -1
@@ -129,7 +132,8 @@ class TranscriptView(QWidget):
 
         hint_label = QLabel(
             "Double-click a line to correct it after listening. Right-click for quick fixes "
-            "(replace a flagged word, or remove a detected repeat)."
+            "(replace a flagged word, or remove a detected repeat). Drag a transcript's output "
+            "file here to reopen it for review with its audio."
         )
         hint_label.setStyleSheet("color: #9a9c9f;")
 
@@ -175,6 +179,19 @@ class TranscriptView(QWidget):
         layout.addLayout(ai_ask_row)
         layout.addWidget(self._ai_status_label)
         layout.addLayout(ai_suggestion_row)
+
+    # --- drag & drop: reopening a finished job's output for review ---------
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            # Only the first path is used - dropping a single output file is
+            # the supported case; MainWindow resolves it to a .json.
+            self.open_transcript_requested.emit(paths[0])
+        event.acceptProposedAction()
 
     def show_result(self, result: TranscriptResult | None) -> None:
         self._segments = list(result.segments) if result else []

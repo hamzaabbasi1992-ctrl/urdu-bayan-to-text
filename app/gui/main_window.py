@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBo
 from app.core.checkpoint_store import CheckpointStore
 from app.core.config import Settings
 from app.core.exporters.json_exporter import load_json
-from app.core.exporters.output_layout import rename_output_folder, write_all_outputs
+from app.core.exporters.output_layout import find_json_for_dropped_file, rename_output_folder, write_all_outputs
 from app.core.job import JobStatus, TranscriptionJob
 from app.core.model_manager import ModelManager
 from app.core.models import Segment
@@ -93,6 +93,7 @@ class MainWindow(QMainWindow):
         self._queue_panel.file_selected.connect(self._on_file_selected)
         self._queue_panel.browse_folder_changed.connect(self._on_browse_folder_changed)
         self._queue_panel.rename_requested.connect(self._on_rename_requested)
+        self._transcript_view.open_transcript_requested.connect(self._on_transcript_file_dropped)
 
         self._progress_panel.start_requested.connect(self._start_batch)
         self._progress_panel.pause_requested.connect(self._pause_batch)
@@ -182,20 +183,36 @@ class MainWindow(QMainWindow):
 
     # --- reopening a past transcript for review -----------------------------------
     def _open_transcript(self) -> None:
-        """Load a previously exported .json back in for review - no re-transcribing.
-
-        This is what makes Review Mode useful after closing the app: pick the
-        .json from that file's output folder, and its segments (with
-        confidence colors) and audio player come back exactly as they were
-        right after the original run.
-        """
+        """File -> Open Transcript…: pick a .json to reopen for review."""
         json_path_str, _ = QFileDialog.getOpenFileName(
             self, "Open Transcript", self._settings.output_folder, "Transcript JSON (*.json)"
         )
-        if not json_path_str:
-            return
+        if json_path_str:
+            self._load_transcript_json(Path(json_path_str))
 
-        json_path = Path(json_path_str)
+    def _on_transcript_file_dropped(self, path: Path) -> None:
+        """Handles a file dragged onto the transcript view - any of a
+        finished job's output files (.txt, .docx, .srt, ... or the .json
+        itself), resolved to its sibling .json via find_json_for_dropped_file.
+        """
+        json_path = find_json_for_dropped_file(path)
+        if json_path is None:
+            QMessageBox.information(
+                self,
+                "Not a recognized transcript file",
+                f"Couldn't find a matching transcript (.json) next to:\n{path}",
+            )
+            return
+        self._load_transcript_json(json_path)
+
+    def _load_transcript_json(self, json_path: Path) -> None:
+        """Load a previously exported .json back in for review - no
+        re-transcribing. This is what makes Review Mode useful after
+        closing the app: its segments (with confidence colors) and audio
+        player come back exactly as they were right after the original run.
+        Shared by the File menu action and by dragging an output file onto
+        the transcript view.
+        """
         try:
             result = load_json(json_path)
         except Exception as exc:  # noqa: BLE001 - show any parse/format problem to the user, don't crash

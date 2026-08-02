@@ -4,7 +4,12 @@ from pathlib import Path
 import orjson
 
 from app.core.exporters.json_exporter import export_json, load_json
-from app.core.exporters.output_layout import _output_subpath, rename_output_folder, write_all_outputs
+from app.core.exporters.output_layout import (
+    _output_subpath,
+    find_json_for_dropped_file,
+    rename_output_folder,
+    write_all_outputs,
+)
 from app.core.exporters.raw_txt_exporter import export_raw_txt
 from app.core.exporters.txt_exporter import export_formatted_txt
 from tests.conftest import make_result, make_segment
@@ -238,6 +243,49 @@ def test_rename_output_folder_rejects_existing_target(tmp_path, sample_params):
     except FileExistsError:
         pass
     assert folder.exists()  # original untouched on failure
+
+
+def test_find_json_for_dropped_file_resolves_plain_txt(tmp_path, sample_params):
+    seg = make_segment()
+    result = make_result((seg,), sample_params, source_path=str(tmp_path / "Bayan.mp3"))
+    folder = write_all_outputs(result, tmp_path / "out")
+
+    assert find_json_for_dropped_file(folder / "Bayan.txt") == folder / "Bayan.json"
+
+
+def test_find_json_for_dropped_file_resolves_formatted_and_timestamps_txt(tmp_path, sample_params):
+    seg = make_segment()
+    result = make_result((seg,), sample_params, source_path=str(tmp_path / "Bayan.mp3"))
+    folder = write_all_outputs(result, tmp_path / "out")
+
+    assert find_json_for_dropped_file(folder / "Bayan.formatted.txt") == folder / "Bayan.json"
+    assert find_json_for_dropped_file(folder / "Bayan.timestamps.txt") == folder / "Bayan.json"
+
+
+def test_find_json_for_dropped_file_resolves_docx_srt_vtt_tsv(tmp_path, sample_params):
+    seg = make_segment()
+    result = make_result((seg,), sample_params, source_path=str(tmp_path / "Bayan.mp3"))
+    folder = write_all_outputs(result, tmp_path / "out")
+
+    for suffix in (".docx", ".srt", ".vtt", ".tsv"):
+        assert find_json_for_dropped_file(folder / f"Bayan{suffix}") == folder / "Bayan.json"
+
+
+def test_find_json_for_dropped_file_accepts_the_json_itself(tmp_path, sample_params):
+    seg = make_segment()
+    result = make_result((seg,), sample_params, source_path=str(tmp_path / "Bayan.mp3"))
+    folder = write_all_outputs(result, tmp_path / "out")
+
+    assert find_json_for_dropped_file(folder / "Bayan.json") == folder / "Bayan.json"
+
+
+def test_find_json_for_dropped_file_returns_none_for_unrecognized_file(tmp_path):
+    assert find_json_for_dropped_file(tmp_path / "notes.pdf") is None
+
+
+def test_find_json_for_dropped_file_returns_none_when_json_missing(tmp_path):
+    (tmp_path / "Bayan.txt").write_text("orphaned - no matching json")
+    assert find_json_for_dropped_file(tmp_path / "Bayan.txt") is None
 
 
 def test_rename_output_folder_rejects_invalid_characters(tmp_path, sample_params):

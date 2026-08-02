@@ -12,6 +12,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import sys
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QObject, Signal
@@ -373,6 +374,66 @@ def test_ask_ai_failure_shows_message_and_no_suggestion(qapp, sample_params, mon
     assert "No Anthropic API key" in view._ai_status_label.text()
     assert not view._ai_accept_btn.isEnabled()
     assert view._ai_suggestion is None
+
+
+# --- drag & drop: reopening a finished job's output ---
+
+
+class _FakeUrl:
+    def __init__(self, path: str) -> None:
+        self._path = path
+
+    def isLocalFile(self) -> bool:
+        return True
+
+    def toLocalFile(self) -> str:
+        return self._path
+
+
+class _FakeMimeData:
+    def __init__(self, paths: list[str]) -> None:
+        self._urls = [_FakeUrl(p) for p in paths]
+
+    def hasUrls(self) -> bool:
+        return bool(self._urls)
+
+    def urls(self):
+        return self._urls
+
+
+class _FakeDropEvent:
+    def __init__(self, paths: list[str]) -> None:
+        self._mime = _FakeMimeData(paths)
+        self.accepted = False
+
+    def mimeData(self):
+        return self._mime
+
+    def acceptProposedAction(self) -> None:
+        self.accepted = True
+
+
+def test_drop_event_emits_open_transcript_requested(qapp):
+    view = TranscriptView()
+    received = []
+    view.open_transcript_requested.connect(received.append)
+
+    event = _FakeDropEvent([r"F:\out\21st Shab - Bayan\Bayan.txt"])
+    view.dropEvent(event)
+
+    assert received == [Path(r"F:\out\21st Shab - Bayan\Bayan.txt")]
+    assert event.accepted
+
+
+def test_drop_event_with_no_urls_does_not_emit(qapp):
+    view = TranscriptView()
+    received = []
+    view.open_transcript_requested.connect(received.append)
+
+    event = _FakeDropEvent([])
+    view.dropEvent(event)
+
+    assert received == []
 
 
 def test_ask_ai_reject_discards_suggestion_without_changing_segment(qapp, sample_params, monkeypatch):
