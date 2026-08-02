@@ -11,7 +11,7 @@ REM installed, this is a no-op and everything continues exactly as before.
 if not defined WT_SESSION (
     where wt.exe >nul 2>nul
     if not errorlevel 1 (
-        start "" wt.exe -d "%~dp0" cmd /c "%~f0"
+        start "" wt.exe -d "%~dp0." cmd /c "%~f0"
         exit /b 0
     )
 )
