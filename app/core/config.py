@@ -136,6 +136,11 @@ class Settings:
     # Remembered so the "Add Files…"/"Add Folder…" pickers reopen where the
     # user left off, instead of always starting from the OS default location.
     last_browse_folder: str = ""
+    # --- AI-assisted correction (opt-in, cloud-based) -----------------------
+    # Empty by default - unlike every other feature in this app, using this
+    # sends the selected transcript line to Anthropic's servers rather than
+    # staying fully offline. See app.core.ai_correction.
+    anthropic_api_key: str = ""
 
     def effective_initial_prompt(self) -> str | None:
         """Combine the free-text prompt and the terminology dictionary hints.

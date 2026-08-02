@@ -27,7 +27,12 @@ _LOGGER = logging.getLogger("urdu_bayan_transcriber.queue_store")
 def save_queue(jobs: list[TranscriptionJob], path: Path | None = None) -> None:
     path = path or queue_file()
     payload = [
-        {"source_path": str(job.source_path), "status": job.status.value, "error_message": job.error_message}
+        {
+            "source_path": str(job.source_path),
+            "status": job.status.value,
+            "error_message": job.error_message,
+            "output_name_override": job.output_name_override,
+        }
         for job in jobs
     ]
     write_bytes_atomic(path, orjson.dumps(payload, option=orjson.OPT_INDENT_2))
@@ -64,6 +69,7 @@ def load_queue(path: Path | None = None) -> list[TranscriptionJob]:
                     source_path=Path(entry["source_path"]),
                     status=status,
                     error_message=entry.get("error_message"),
+                    output_name_override=entry.get("output_name_override"),
                 )
             )
         except (KeyError, ValueError) as exc:

@@ -15,15 +15,18 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from app.core.audio_probe import SUPPORTED_EXTENSIONS
+from app.core.exporters.output_layout import _output_subpath
 from app.core.job import JobStatus, TranscriptionJob
 
 _STATUS_LABELS = {
@@ -36,12 +39,27 @@ _STATUS_LABELS = {
 
 
 def _row_text(job: TranscriptionJob) -> str:
-    label = f"{job.source_path.name}  —  {_STATUS_LABELS[job.status]}"
+    if job.output_name_override:
+        label = f"✎ {job.output_name_override}  (from {job.source_path.name})  —  {_STATUS_LABELS[job.status]}"
+    else:
+        label = f"{job.source_path.name}  —  {_STATUS_LABELS[job.status]}"
     if job.status == JobStatus.ERROR and job.error_message:
         label += f"  ({job.error_message})"
     elif job.status == JobStatus.RUNNING and job.duration_seconds:
         label += f"  ({job.progress_fraction * 100:.0f}%)"
     return label
+
+
+def _rename_prefill(job: TranscriptionJob) -> str:
+    """What to prefill the Rename dialog with: the current output name if
+    one's already been set (by a run or an earlier rename), or - for a job
+    that hasn't run yet - what write_all_outputs would auto-generate, so
+    renaming starts from something meaningful rather than blank."""
+    if job.output_folder is not None:
+        return job.output_name_override or job.output_folder.name
+    if job.output_name_override:
+        return job.output_name_override
+    return _output_subpath(job.source_path).name
 
 
 class FileQueuePanel(QWidget):
@@ -50,6 +68,7 @@ class FileQueuePanel(QWidget):
     clear_requested = Signal()
     file_selected = Signal(object)  # TranscriptionJob | None
     browse_folder_changed = Signal(str)  # emitted after a successful pick, for MainWindow to persist
+    rename_requested = Signal(object, str)  # (TranscriptionJob, new_name) - MainWindow owns applying it
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -82,6 +101,8 @@ class FileQueuePanel(QWidget):
         self._list = QListWidget()
         self._list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._list.currentRowChanged.connect(self._on_current_row_changed)
+        self._list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._list.customContextMenuRequested.connect(self._show_context_menu)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._drop_label)
@@ -168,6 +189,40 @@ class FileQueuePanel(QWidget):
         rows = sorted({index.row() for index in self._list.selectedIndexes()}, reverse=True)
         if rows:
             self.remove_selected_requested.emit(rows)
+
+    def _show_context_menu(self, pos) -> None:
+        item = self._list.itemAt(pos)
+        if item is None:
+            return
+        menu = self._build_context_menu(item)
+        if menu is None:
+            return
+        menu.exec(self._list.viewport().mapToGlobal(pos))
+
+    def _build_context_menu(self, item: QListWidgetItem) -> QMenu | None:
+        """Split out from _show_context_menu so tests can inspect the built
+        menu without ever calling QMenu.exec() - it's a compiled Qt method
+        that opens a real modal loop and can't be monkeypatched away."""
+        row = self._list.row(item)
+        if not (0 <= row < len(self._jobs)):
+            return None
+        job = self._jobs[row]
+
+        menu = QMenu(self)
+        label = "Rename Output…" if job.status == JobStatus.DONE else "Rename…"
+        rename_action = menu.addAction(label)
+        rename_action.triggered.connect(lambda: self._prompt_rename(job))
+        return menu
+
+    def _prompt_rename(self, job: TranscriptionJob) -> None:
+        """Ask for a new output name and hand it off to MainWindow, which
+        owns actually applying it (including, for an already-finished job,
+        renaming the real files on disk - see output_layout.rename_output_folder)."""
+        current = _rename_prefill(job)
+        new_name, ok = QInputDialog.getText(self, "Rename", "New name:", text=current)
+        new_name = new_name.strip()
+        if ok and new_name and new_name != current:
+            self.rename_requested.emit(job, new_name)
 
     def _on_current_row_changed(self, row: int) -> None:
         if 0 <= row < len(self._jobs):

@@ -46,6 +46,7 @@ a = Analysis(  # noqa: F821
         "soundfile",
         "pydub",
         "orjson",
+        "anthropic",
     ],
     hookspath=[],
     hooksconfig={},

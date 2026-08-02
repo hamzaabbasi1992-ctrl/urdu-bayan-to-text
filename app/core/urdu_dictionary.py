@@ -18,6 +18,7 @@ distinction was written to prevent).
 
 from __future__ import annotations
 
+import difflib
 import functools
 
 from app.bootstrap import app_root
@@ -48,8 +49,20 @@ def load_wordlist() -> frozenset[str]:
         return frozenset(line.strip() for line in f if line.strip())
 
 
+def split_word(word: str) -> tuple[str, str, str]:
+    """Split into (leading punctuation, core, trailing punctuation), e.g.
+    "لفظ۔" -> ("", "لفظ", "۔"). Used both for dictionary lookup (which only
+    cares about the core) and for word replacement (which needs to keep the
+    surrounding punctuation the model attached to the token)."""
+    core = word.strip(_PUNCTUATION).strip()
+    if not core:
+        return word, "", ""
+    start = word.index(core)
+    return word[:start], core, word[start + len(core):]
+
+
 def _normalize(word: str) -> str:
-    return word.strip(_PUNCTUATION).strip()
+    return split_word(word)[1]
 
 
 def is_known_word(word: str, extra_words: frozenset[str] = frozenset()) -> bool:
@@ -63,3 +76,20 @@ def is_known_word(word: str, extra_words: frozenset[str] = frozenset()) -> bool:
     if not normalized:
         return True  # nothing left to check (pure punctuation/whitespace) - not a word to flag
     return normalized in load_wordlist() or normalized in extra_words
+
+
+def suggest_corrections(word: str, extra_words: frozenset[str] = frozenset(), limit: int = 5) -> list[str]:
+    """Best-effort spelling suggestions for `word`, ranked by similarity,
+    drawn from the base wordlist plus the user's own extra words. Purely a
+    convenience for the review UI's right-click "replace with" menu - like
+    the rest of this module, advisory only; nothing is ever applied without
+    the user explicitly picking a suggestion.
+    """
+    core = _normalize(word)
+    if not core:
+        return []
+    candidates = load_wordlist() | extra_words
+    # Cheap length pre-filter before difflib's SequenceMatcher, so a
+    # right-click doesn't score all ~150k dictionary entries every time.
+    nearby = [c for c in candidates if abs(len(c) - len(core)) <= 2]
+    return difflib.get_close_matches(core, nearby, n=limit, cutoff=0.6)

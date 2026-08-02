@@ -37,6 +37,7 @@ def isolated(qapp, tmp_path, monkeypatch):
     heavy real-resource constructors - yields the queue.json path so tests
     can assert on it directly."""
     monkeypatch.setattr(Settings, "load", classmethod(lambda cls: Settings(output_folder=str(tmp_path))))
+    monkeypatch.setattr("app.core.config.config_file", lambda: tmp_path / "config.json")
     queue_path = tmp_path / "queue.json"
     monkeypatch.setattr("app.core.queue_store.queue_file", lambda: queue_path)
     with patch("app.gui.main_window.CheckpointStore"), patch("app.gui.main_window.ModelManager"):

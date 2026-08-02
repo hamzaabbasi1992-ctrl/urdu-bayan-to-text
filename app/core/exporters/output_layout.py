@@ -30,7 +30,7 @@ from app.core.exporters.vtt_exporter import export_vtt
 from app.core.models import TranscriptResult
 
 
-def _output_subpath(source_path: Path) -> Path:
+def _output_subpath(source_path: Path, name_override: str | None = None) -> Path:
     """A human-readable, collision-resistant, possibly-nested path (relative
     to the output root) for this file's outputs.
 
@@ -48,11 +48,17 @@ def _output_subpath(source_path: Path) -> Path:
     real information (non-empty, and not just repeating the parent/stem).
     This mirrors the source archive's own organization in the output, so
     output never needs manual folder-juggling to keep years from mixing.
+
+    `name_override`, if given (a user-chosen rename - see MainWindow's
+    queue panel), replaces only the leaf folder name; the year-level prefix
+    still comes from the source path so a rename doesn't lose that nesting.
     """
     parent = source_path.parent
     parent_name = parent.name
     stem = source_path.stem
-    leaf = f"{parent_name} - {stem}" if parent_name and parent_name.lower() != stem.lower() else stem
+    leaf = name_override or (
+        f"{parent_name} - {stem}" if parent_name and parent_name.lower() != stem.lower() else stem
+    )
 
     grandparent_name = parent.parent.name  # "" for a drive root - no false nesting there
     if grandparent_name and grandparent_name.lower() not in (parent_name.lower(), stem.lower()):
@@ -60,7 +66,7 @@ def _output_subpath(source_path: Path) -> Path:
     return Path(leaf)
 
 
-def _resolve_output_folder(output_root: Path, subpath: Path, source_path: Path) -> Path:
+def _resolve_output_folder(output_root: Path, subpath: Path, source_path: Path, stem: str) -> Path:
     """Find (creating if needed) the right output folder for `source_path`.
 
     Belt-and-suspenders on top of `_output_subpath`: if the computed leaf
@@ -72,8 +78,12 @@ def _resolve_output_folder(output_root: Path, subpath: Path, source_path: Path) 
     Re-running the *same* file (matching source path) is treated as an
     intentional overwrite, not a collision. Only the leaf component gets
     the numbered suffix - any year-level prefix passes through unchanged.
+
+    `stem` is the filename stem actually used for this file's exports -
+    normally `source_path.stem`, but a user-chosen rename overrides it (see
+    `write_all_outputs`) - passed in explicitly rather than re-derived from
+    `source_path` so the collision check looks for the right `{stem}.json`.
     """
-    stem = source_path.stem
     *prefix_parts, leaf_name = subpath.parts
     candidate_leaf = leaf_name
     suffix = 2
@@ -92,11 +102,18 @@ def _resolve_output_folder(output_root: Path, subpath: Path, source_path: Path) 
         suffix += 1
 
 
-def write_all_outputs(result: TranscriptResult, output_root: Path) -> Path:
-    """Write every export format for `result` into a per-file folder; return that folder."""
+def write_all_outputs(result: TranscriptResult, output_root: Path, name_override: str | None = None) -> Path:
+    """Write every export format for `result` into a per-file folder; return
+    that folder. `name_override`, if given, is a user-chosen name (set via
+    the queue panel's Rename action, before or after the run) used for both
+    the folder and every filename instead of the source file's own name -
+    passing the *same* override on a later re-save (e.g. after a
+    correction) lands back in the same renamed folder rather than
+    recreating one under the original auto-generated name.
+    """
     source_path = Path(result.source_path)
-    stem = source_path.stem
-    folder = _resolve_output_folder(output_root, _output_subpath(source_path), source_path)
+    stem = name_override or source_path.stem
+    folder = _resolve_output_folder(output_root, _output_subpath(source_path, name_override), source_path, stem)
     folder.mkdir(parents=True, exist_ok=True)
 
     export_raw_txt(result, folder / f"{stem}.txt")
@@ -109,3 +126,27 @@ def write_all_outputs(result: TranscriptResult, output_root: Path) -> Path:
     export_docx(result, folder / f"{stem}.docx")
 
     return folder
+
+
+def rename_output_folder(folder: Path, old_stem: str, new_name: str) -> Path:
+    """Rename an already-written output folder - and every file in it whose
+    name starts with `old_stem` - to `new_name`. Used when a user renames a
+    *finished* job's output from the queue panel (as opposed to renaming
+    before the run, which just changes what write_all_outputs uses in the
+    first place via name_override). Returns the new folder path.
+    """
+    if not new_name or any(ch in new_name for ch in '<>:"/\\|?*'):
+        raise ValueError(f'"{new_name}" is not a valid folder name.')
+
+    new_folder = folder if new_name == folder.name else folder.parent / new_name
+    if new_folder != folder:
+        if new_folder.exists():
+            raise FileExistsError(f'"{new_name}" already exists in {folder.parent}.')
+        folder.rename(new_folder)
+
+    prefix = f"{old_stem}."
+    for path in list(new_folder.iterdir()):
+        if path.is_file() and path.name.startswith(prefix):
+            path.rename(new_folder / f"{new_name}{path.name[len(old_stem):]}")
+
+    return new_folder

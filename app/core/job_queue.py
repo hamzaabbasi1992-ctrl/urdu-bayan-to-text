@@ -122,7 +122,7 @@ class JobQueue:
                     prior_segments=tuple(prior_segments),
                 )
                 job.result = result
-                job.output_folder = write_all_outputs(result, output_root)
+                job.output_folder = write_all_outputs(result, output_root, job.output_name_override)
                 job.status = JobStatus.DONE
                 job.finished_at = time.monotonic()
                 if fingerprint:

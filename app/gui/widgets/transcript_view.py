@@ -12,11 +12,16 @@ otherwise-confident segment average - and an opt-in 📖 marker (off by
 default, see Settings.enable_dictionary_check) for words not found in the
 base Urdu wordlist (app.core.urdu_dictionary). The app itself never
 rewrites anything based on any of these signals, they're purely for a
-human to check. Double-click editing is the one exception to "never touch
-the text," and deliberately so: it's a human, listening to the actual
-audio, typing what they verified was said - see Segment.corrected_text for
-how that stays distinct from the original recognition rather than
-silently overwriting it.
+human to check. Double-click editing (whole line), the right-click
+quick-fix menu (single flagged word, or collapsing a detected repeat down
+to one occurrence), and the "Ask AI" panel (free-text instruction against
+the selected line, via Settings.anthropic_api_key - see
+app.core.ai_correction) are the exceptions to "never touch the text," and
+deliberately so: all three require a human to explicitly pick the fix -
+nothing is ever applied automatically, and the AI panel specifically only
+ever *suggests*; accepting or rejecting is always a separate, explicit
+click - see Segment.corrected_text for how that stays distinct from the
+original recognition rather than silently overwriting it.
 """
 
 from __future__ import annotations
@@ -29,10 +34,12 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -41,7 +48,8 @@ from PySide6.QtWidgets import (
 from app.core.confidence import ConfidenceLevel, classify, classify_word
 from app.core.exporters.timecode import format_hms
 from app.core.models import Segment, TranscriptResult, Word
-from app.core.urdu_dictionary import is_known_word
+from app.core.urdu_dictionary import is_known_word, split_word, suggest_corrections
+from app.workers.ai_correction_worker import AICorrectionWorker
 
 _CONFIDENCE_COLORS = {
     ConfidenceLevel.NORMAL: QColor("#e6e6e6"),
@@ -93,6 +101,10 @@ class TranscriptView(QWidget):
         self._dirty = False
         self._dictionary_check_enabled = False
         self._dictionary_extra_words: frozenset[str] = frozenset()
+        self._ai_api_key = ""
+        self._ai_worker: AICorrectionWorker | None = None
+        self._ai_pending_seg_index: int | None = None
+        self._ai_suggestion: str | None = None
 
         self._search_box = QLineEdit()
         self._search_box.setPlaceholderText("Search transcript…")
@@ -115,7 +127,10 @@ class TranscriptView(QWidget):
         mode_row.addWidget(self._review_check, 1)
         mode_row.addWidget(self._save_btn)
 
-        hint_label = QLabel("Double-click a line to correct it after listening.")
+        hint_label = QLabel(
+            "Double-click a line to correct it after listening. Right-click for quick fixes "
+            "(replace a flagged word, or remove a detected repeat)."
+        )
         hint_label.setStyleSheet("color: #9a9c9f;")
 
         self._list = QListWidget()
@@ -123,12 +138,43 @@ class TranscriptView(QWidget):
         self._list.itemClicked.connect(self._on_item_clicked)
         self._list.itemDoubleClicked.connect(self._begin_edit)
         self._list.itemChanged.connect(self._on_item_changed)
+        self._list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._list.customContextMenuRequested.connect(self._show_context_menu)
+
+        self._ai_instruction_edit = QLineEdit()
+        self._ai_instruction_edit.setPlaceholderText(
+            'Select a line, then describe a fix (e.g. "fix the spelling of the last word")…'
+        )
+        self._ai_ask_btn = QPushButton("Ask AI")
+        self._ai_ask_btn.clicked.connect(self._on_ask_ai_clicked)
+        ai_ask_row = QHBoxLayout()
+        ai_ask_row.addWidget(self._ai_instruction_edit, 1)
+        ai_ask_row.addWidget(self._ai_ask_btn)
+
+        self._ai_status_label = QLabel("")
+        self._ai_status_label.setWordWrap(True)
+        self._ai_suggestion_label = QLabel("")
+        self._ai_suggestion_label.setWordWrap(True)
+        self._ai_suggestion_label.setStyleSheet("color: #7fdcc3;")
+        self._ai_accept_btn = QPushButton("Accept")
+        self._ai_accept_btn.setEnabled(False)
+        self._ai_accept_btn.clicked.connect(self._on_ai_accept)
+        self._ai_reject_btn = QPushButton("Reject")
+        self._ai_reject_btn.setEnabled(False)
+        self._ai_reject_btn.clicked.connect(self._on_ai_reject)
+        ai_suggestion_row = QHBoxLayout()
+        ai_suggestion_row.addWidget(self._ai_suggestion_label, 1)
+        ai_suggestion_row.addWidget(self._ai_accept_btn)
+        ai_suggestion_row.addWidget(self._ai_reject_btn)
 
         layout = QVBoxLayout(self)
         layout.addLayout(search_row)
         layout.addLayout(mode_row)
         layout.addWidget(hint_label)
         layout.addWidget(self._list)
+        layout.addLayout(ai_ask_row)
+        layout.addWidget(self._ai_status_label)
+        layout.addLayout(ai_suggestion_row)
 
     def show_result(self, result: TranscriptResult | None) -> None:
         self._segments = list(result.segments) if result else []
@@ -162,6 +208,11 @@ class TranscriptView(QWidget):
         self._dictionary_check_enabled = enabled
         self._dictionary_extra_words = extra_words
         self._render()
+
+    def set_ai_settings(self, api_key: str) -> None:
+        """Called by MainWindow after Settings loads/changes, same as
+        set_dictionary_settings above."""
+        self._ai_api_key = api_key
 
     def _passes_review_filter(self, segment: Segment) -> bool:
         if not self._review_mode:
@@ -269,22 +320,217 @@ class TranscriptView(QWidget):
         seg_index = self._segment_index_for_row(row)
         if seg_index is None:
             return
-        segment = self._segments[seg_index]
-        new_text = item.text().strip()
-        corrected = new_text if new_text and new_text != segment.text else None
-        if corrected != segment.corrected_text:
-            segment = dataclasses.replace(segment, corrected_text=corrected)
-            self._segments[seg_index] = segment
-            self._dirty = True
-            self._save_btn.setEnabled(True)
+        self._apply_text_correction(seg_index, item.text())
 
+    def _apply_text_correction(self, seg_index: int, new_text: str) -> None:
+        """Set (or clear) a segment's corrected_text and restyle its row in
+        place. Shared by full-line editing (double-click) and the
+        right-click quick fixes below - both are equally a human explicitly
+        choosing a correction, just via a different route.
+        """
+        segment = self._segments[seg_index]
+        new_text = new_text.strip()
+        corrected = new_text if new_text and new_text != segment.text else None
+        if corrected == segment.corrected_text:
+            return
+        segment = dataclasses.replace(segment, corrected_text=corrected)
+        self._segments[seg_index] = segment
+        self._dirty = True
+        self._save_btn.setEnabled(True)
+
+        if seg_index not in self._visible_indices:
+            return
         # Restyle just this one row (timestamp prefix, color, corrected
         # marker) rather than rebuilding the whole list - matters once a
         # transcript has thousands of segments (an 8-hour lecture).
         # setText() below would itself re-trigger itemChanged, so guard it.
+        row = self._visible_indices.index(seg_index)
+        item = self._list.item(row)
         self._list.blockSignals(True)
         self._style_item(item, segment)
         self._list.blockSignals(False)
+
+    # --- right-click quick fixes --------------------------------------------
+    def _flagged_words_for_menu(self, segment: Segment) -> list[str]:
+        """Unique flagged word tokens (low-confidence and/or out-of-
+        dictionary) worth offering a quick "replace with" menu for, in the
+        order they appear in the segment."""
+        words: list[str] = []
+        for w in _low_confidence_words(segment):
+            core = w.text.strip()
+            if core and core not in words:
+                words.append(core)
+        for w in _unknown_dictionary_words(
+            segment, self._dictionary_check_enabled, self._dictionary_extra_words
+        ):
+            if w not in words:
+                words.append(w)
+        return words
+
+    def _show_context_menu(self, pos) -> None:
+        item = self._list.itemAt(pos)
+        if item is None:
+            return
+        menu = self._build_context_menu(item)
+        if menu is None:
+            return
+        menu.exec(self._list.viewport().mapToGlobal(pos))
+
+    def _build_context_menu(self, item: QListWidgetItem) -> QMenu | None:
+        """Split out from _show_context_menu so tests can inspect the built
+        menu without ever calling QMenu.exec() - it's a compiled Qt method
+        that opens a real modal loop and can't be monkeypatched away."""
+        row = self._list.row(item)
+        seg_index = self._segment_index_for_row(row)
+        if seg_index is None:
+            return None
+        segment = self._segments[seg_index]
+
+        menu = QMenu(self)
+
+        if segment.hallucination_pattern:
+            collapse_action = menu.addAction("Remove repeated words (keep one)")
+            collapse_action.triggered.connect(lambda: self._collapse_repeats(seg_index))
+            menu.addSeparator()
+
+        flagged_words = self._flagged_words_for_menu(segment)
+        for word in flagged_words:
+            word_menu = menu.addMenu(f'Replace "{word}"')
+            suggestions = suggest_corrections(word, self._dictionary_extra_words)
+            if suggestions:
+                for suggestion in suggestions:
+                    action = word_menu.addAction(suggestion)
+                    action.triggered.connect(
+                        lambda checked=False, w=word, s=suggestion: self._replace_word(seg_index, w, s)
+                    )
+                word_menu.addSeparator()
+            else:
+                no_suggestions = word_menu.addAction("No suggestions found")
+                no_suggestions.setEnabled(False)
+                word_menu.addSeparator()
+            type_action = word_menu.addAction("Type replacement…")
+            type_action.triggered.connect(
+                lambda checked=False, w=word: self._prompt_replace_word(seg_index, w)
+            )
+        if flagged_words:
+            menu.addSeparator()
+
+        edit_action = menu.addAction("Edit full line…")
+        edit_action.triggered.connect(lambda: self._begin_edit(item))
+
+        return menu
+
+    def _collapse_repeats(self, seg_index: int) -> None:
+        """Collapse every consecutive run of the detected repeated phrase
+        down to a single occurrence, leaving the rest of the segment
+        untouched. Only ever runs when the user explicitly picks this from
+        the right-click menu - see app.core.hallucination for why the
+        detector itself never does this automatically."""
+        segment = self._segments[seg_index]
+        pattern = segment.hallucination_pattern
+        if not pattern:
+            return
+        phrase = pattern.split()
+        phrase_len = len(phrase)
+        words = segment.display_text.split()
+
+        new_words: list[str] = []
+        i = 0
+        while i < len(words):
+            if words[i : i + phrase_len] == phrase:
+                j = i
+                while words[j : j + phrase_len] == phrase:
+                    j += phrase_len
+                new_words.extend(phrase)  # keep exactly one occurrence of the run
+                i = j
+            else:
+                new_words.append(words[i])
+                i += 1
+
+        self._apply_text_correction(seg_index, " ".join(new_words))
+
+    def _replace_word(self, seg_index: int, old_word: str, new_word: str) -> None:
+        """Replace the first token in the segment matching `old_word` (by
+        its punctuation-stripped core) with `new_word`, preserving whatever
+        leading/trailing punctuation the original token had."""
+        segment = self._segments[seg_index]
+        _, old_core, _ = split_word(old_word)
+        words = segment.display_text.split()
+        for i, token in enumerate(words):
+            prefix, core, suffix = split_word(token)
+            if token == old_word or core == old_core:
+                words[i] = f"{prefix}{new_word}{suffix}"
+                break
+        else:
+            return  # word no longer present (segment already edited since the menu was built)
+
+        self._apply_text_correction(seg_index, " ".join(words))
+
+    def _prompt_replace_word(self, seg_index: int, old_word: str) -> None:
+        new_word, ok = QInputDialog.getText(
+            self, "Replace word", f'Replace "{old_word}" with:', text=old_word
+        )
+        if ok and new_word.strip():
+            self._replace_word(seg_index, old_word, new_word.strip())
+
+    # --- Ask AI (opt-in, cloud-based - see app.core.ai_correction) ---------
+    def _on_ask_ai_clicked(self) -> None:
+        if self._ai_worker is not None and self._ai_worker.isRunning():
+            return  # a request is already in flight
+
+        seg_index = self._segment_index_for_row(self._list.currentRow())
+        if seg_index is None:
+            self._ai_status_label.setText("Select a line first.")
+            return
+        instruction = self._ai_instruction_edit.text().strip()
+        if not instruction:
+            self._ai_status_label.setText('Type an instruction first (e.g. "fix the spelling of the last word").')
+            return
+
+        self._clear_ai_suggestion()
+        self._ai_pending_seg_index = seg_index
+        self._ai_ask_btn.setEnabled(False)
+        self._ai_status_label.setText("Asking AI…")
+
+        segment = self._segments[seg_index]
+        worker = AICorrectionWorker(self._ai_api_key, segment.display_text, instruction, self)
+        worker.succeeded.connect(self._on_ai_succeeded)
+        worker.failed.connect(self._on_ai_failed)
+        worker.finished.connect(worker.deleteLater)
+        self._ai_worker = worker
+        worker.start()
+
+    def _on_ai_succeeded(self, suggestion: str) -> None:
+        self._ai_ask_btn.setEnabled(True)
+        self._ai_status_label.setText("Suggestion ready - review before applying:")
+        self._ai_suggestion = suggestion
+        self._ai_suggestion_label.setText(suggestion)
+        self._ai_accept_btn.setEnabled(True)
+        self._ai_reject_btn.setEnabled(True)
+
+    def _on_ai_failed(self, message: str) -> None:
+        self._ai_ask_btn.setEnabled(True)
+        self._ai_status_label.setText(message)
+        self._ai_pending_seg_index = None
+
+    def _on_ai_accept(self) -> None:
+        if self._ai_pending_seg_index is None or self._ai_suggestion is None:
+            return
+        self._apply_text_correction(self._ai_pending_seg_index, self._ai_suggestion)
+        self._ai_status_label.setText("Applied.")
+        self._ai_instruction_edit.clear()
+        self._clear_ai_suggestion()
+
+    def _on_ai_reject(self) -> None:
+        self._ai_status_label.setText("Suggestion discarded.")
+        self._clear_ai_suggestion()
+
+    def _clear_ai_suggestion(self) -> None:
+        self._ai_suggestion = None
+        self._ai_pending_seg_index = None
+        self._ai_suggestion_label.setText("")
+        self._ai_accept_btn.setEnabled(False)
+        self._ai_reject_btn.setEnabled(False)
 
     def _on_item_clicked(self, item: QListWidgetItem) -> None:
         start = item.data(Qt.ItemDataRole.UserRole)

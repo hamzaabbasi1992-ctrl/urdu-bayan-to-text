@@ -269,6 +269,16 @@ class SettingsDialog(QDialog):
         vad_note = QLabel("VAD (voice activity detection) fine-tuning - left at faster-whisper's own defaults unless you change them.")
         vad_note.setWordWrap(True)
 
+        self._anthropic_key_edit = QLineEdit(settings.anthropic_api_key)
+        self._anthropic_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self._anthropic_key_edit.setPlaceholderText("sk-ant-…")
+        anthropic_key_note = QLabel(
+            "Only needed for the transcript view's \"Ask AI\" correction panel. Unlike everything "
+            "else in this app, using it sends the selected line to Anthropic's servers - get a key "
+            "at console.anthropic.com. Leave blank to keep the app fully offline."
+        )
+        anthropic_key_note.setWordWrap(True)
+
         form = QFormLayout()
         form.addRow(self._condition_check)
         form.addRow(self._word_ts_check)
@@ -291,6 +301,8 @@ class SettingsDialog(QDialog):
         form.addRow("VAD min silence (ms)", self._vad_min_silence_spin)
         form.addRow("VAD speech padding (ms)", self._vad_speech_pad_spin)
         form.addRow("VAD max chunk length (s)", self._vad_max_speech_spin)
+        form.addRow("Anthropic API key", self._anthropic_key_edit)
+        form.addRow(anthropic_key_note)
 
         widget = QWidget()
         widget.setLayout(form)
@@ -358,3 +370,4 @@ class SettingsDialog(QDialog):
         settings.vad_min_silence_duration_ms = self._vad_min_silence_spin.value()
         settings.vad_speech_pad_ms = self._vad_speech_pad_spin.value()
         settings.vad_max_speech_duration_s = self._vad_max_speech_spin.value()
+        settings.anthropic_api_key = self._anthropic_key_edit.text().strip()

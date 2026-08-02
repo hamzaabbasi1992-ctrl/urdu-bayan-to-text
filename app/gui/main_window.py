@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBo
 from app.core.checkpoint_store import CheckpointStore
 from app.core.config import Settings
 from app.core.exporters.json_exporter import load_json
-from app.core.exporters.output_layout import write_all_outputs
+from app.core.exporters.output_layout import rename_output_folder, write_all_outputs
 from app.core.job import JobStatus, TranscriptionJob
 from app.core.model_manager import ModelManager
 from app.core.models import Segment
@@ -55,6 +55,7 @@ class MainWindow(QMainWindow):
         self._transcript_view.set_dictionary_settings(
             self._settings.enable_dictionary_check, self._settings.effective_dictionary_extra_words()
         )
+        self._transcript_view.set_ai_settings(self._settings.anthropic_api_key)
         self._audio_player = AudioPlayer()
 
         left_widget = QWidget()
@@ -91,6 +92,7 @@ class MainWindow(QMainWindow):
         self._queue_panel.clear_requested.connect(self._on_clear_all)
         self._queue_panel.file_selected.connect(self._on_file_selected)
         self._queue_panel.browse_folder_changed.connect(self._on_browse_folder_changed)
+        self._queue_panel.rename_requested.connect(self._on_rename_requested)
 
         self._progress_panel.start_requested.connect(self._start_batch)
         self._progress_panel.pause_requested.connect(self._pause_batch)
@@ -122,6 +124,22 @@ class MainWindow(QMainWindow):
         self._settings.last_browse_folder = folder
         self._settings.save()
 
+    def _on_rename_requested(self, job: TranscriptionJob, new_name: str) -> None:
+        """Apply a rename requested from the queue panel. For a finished job
+        this also renames the real files already on disk; for one not yet
+        run, it just changes what write_all_outputs will use when it does."""
+        if job.status == JobStatus.DONE and job.output_folder is not None:
+            old_stem = job.output_name_override or job.source_path.stem
+            try:
+                job.output_folder = rename_output_folder(job.output_folder, old_stem, new_name)
+            except (OSError, ValueError) as exc:
+                QMessageBox.critical(self, "Could not rename", str(exc))
+                return
+
+        job.output_name_override = new_name
+        self._queue_panel.refresh_job(job)
+        self._save_queue()
+
     def _on_remove_selected(self, rows: list[int]) -> None:
         for row in rows:
             if 0 <= row < len(self._jobs):
@@ -151,7 +169,9 @@ class MainWindow(QMainWindow):
 
         corrected_result = dataclasses.replace(job.result, segments=self._transcript_view.get_segments())
         try:
-            job.output_folder = write_all_outputs(corrected_result, Path(self._settings.output_folder))
+            job.output_folder = write_all_outputs(
+                corrected_result, Path(self._settings.output_folder), job.output_name_override
+            )
         except OSError as exc:
             QMessageBox.critical(self, "Could not save corrections", str(exc))
             return
@@ -219,6 +239,7 @@ class MainWindow(QMainWindow):
             self._transcript_view.set_dictionary_settings(
                 self._settings.enable_dictionary_check, self._settings.effective_dictionary_extra_words()
             )
+            self._transcript_view.set_ai_settings(self._settings.anthropic_api_key)
             self.statusBar().showMessage(self._status_message())
 
     # --- batch control ---------------------------------------------------------

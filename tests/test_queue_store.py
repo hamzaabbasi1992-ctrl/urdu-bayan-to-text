@@ -41,6 +41,24 @@ def test_running_job_normalizes_to_queued_on_load(tmp_path):
     assert loaded[0].status == JobStatus.QUEUED
 
 
+def test_round_trip_preserves_output_name_override(tmp_path):
+    path = tmp_path / "queue.json"
+    save_queue([TranscriptionJob(source_path=Path("a.mp3"), output_name_override="My Renamed Lecture")], path)
+
+    loaded = load_queue(path)
+    assert loaded[0].output_name_override == "My Renamed Lecture"
+
+
+def test_missing_output_name_override_key_defaults_to_none(tmp_path):
+    """Every queue.json written before this feature existed has no such
+    key at all - must load fine, not error, not misinterpret as ""."""
+    path = tmp_path / "queue.json"
+    path.write_bytes(orjson.dumps([{"source_path": "a.mp3", "status": "queued", "error_message": None}]))
+
+    loaded = load_queue(path)
+    assert loaded[0].output_name_override is None
+
+
 def test_missing_file_returns_empty_list(tmp_path):
     assert load_queue(tmp_path / "does_not_exist.json") == []
 

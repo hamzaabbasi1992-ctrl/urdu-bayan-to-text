@@ -6,7 +6,11 @@ Settings.load()/CheckpointStore()/ModelManager() are monkeypatched to avoid
 touching the real %APPDATA%\\UrduBayanTranscriber files MainWindow.__init__
 would otherwise hit - same isolation principle as every other test in this
 suite (see conftest.py), just applied here since MainWindow itself isn't
-normally constructed in tests.
+normally constructed in tests. config_file is *also* monkeypatched (not just
+Settings.load) because closeEvent() calls self._settings.save() on a normal
+close - without this, that write lands on the real config.json, silently
+clobbering the user's actual output_folder/window size with this test's
+tmp_path (a real incident this comment now prevents a repeat of).
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ def qapp():
 @pytest.fixture
 def main_window(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(Settings, "load", classmethod(lambda cls: Settings(output_folder=str(tmp_path))))
+    monkeypatch.setattr("app.core.config.config_file", lambda: tmp_path / "config.json")
     with patch("app.gui.main_window.CheckpointStore"), patch("app.gui.main_window.ModelManager"):
         window = MainWindow()
         yield window

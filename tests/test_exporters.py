@@ -4,7 +4,7 @@ from pathlib import Path
 import orjson
 
 from app.core.exporters.json_exporter import export_json, load_json
-from app.core.exporters.output_layout import _output_subpath, write_all_outputs
+from app.core.exporters.output_layout import _output_subpath, rename_output_folder, write_all_outputs
 from app.core.exporters.raw_txt_exporter import export_raw_txt
 from app.core.exporters.txt_exporter import export_formatted_txt
 from tests.conftest import make_result, make_segment
@@ -172,3 +172,82 @@ def test_rerunning_the_same_file_reuses_its_own_folder(tmp_path, sample_params):
 
     assert folder1 == folder2
     assert (folder2 / "Bayan.txt").read_text(encoding="utf-8") == "version two"
+
+
+# --- renaming output (before and after a run) ---
+
+
+def test_name_override_controls_folder_and_file_names(tmp_path, sample_params):
+    seg = make_segment(text="ٹیسٹ")
+    result = make_result((seg,), sample_params, source_path=str(tmp_path / "21st Shab" / "Bayan.mp3"))
+
+    folder = write_all_outputs(result, tmp_path / "out", name_override="My Custom Name")
+
+    assert folder.name == "My Custom Name"
+    assert (folder / "My Custom Name.txt").exists()
+    assert (folder / "My Custom Name.json").exists()
+
+
+def test_name_override_keeps_year_level_nesting(tmp_path, sample_params):
+    p = tmp_path / "Itikaf 2023" / "21st Shab" / "Bayan.mp3"
+    result = make_result((make_segment(),), sample_params, source_path=str(p))
+
+    folder = write_all_outputs(result, tmp_path / "out", name_override="Renamed")
+
+    assert folder == tmp_path / "out" / "Itikaf 2023" / "Renamed"
+
+
+def test_resaving_with_same_override_reuses_the_renamed_folder(tmp_path, sample_params):
+    """A later Save Corrections pass with the same override must land back
+    in the renamed folder, not recreate one under the original auto-name."""
+    p = tmp_path / "21st Shab" / "Bayan.mp3"
+    result_v1 = make_result((make_segment(text="one"),), sample_params, source_path=str(p))
+    result_v2 = make_result((make_segment(text="two"),), sample_params, source_path=str(p))
+
+    out_root = tmp_path / "out"
+    folder1 = write_all_outputs(result_v1, out_root, name_override="Renamed")
+    folder2 = write_all_outputs(result_v2, out_root, name_override="Renamed")
+
+    assert folder1 == folder2
+    assert (folder2 / "Renamed.txt").read_text(encoding="utf-8") == "two"
+
+
+def test_rename_output_folder_renames_folder_and_matching_files(tmp_path, sample_params):
+    seg = make_segment()
+    result = make_result((seg,), sample_params, source_path=str(tmp_path / "Bayan.mp3"))
+    folder = write_all_outputs(result, tmp_path / "out")
+
+    new_folder = rename_output_folder(folder, "Bayan", "Lecture 07")
+
+    assert new_folder.name == "Lecture 07"
+    assert not folder.exists()
+    assert (new_folder / "Lecture 07.txt").exists()
+    assert (new_folder / "Lecture 07.json").exists()
+    assert not (new_folder / "Bayan.txt").exists()
+
+
+def test_rename_output_folder_rejects_existing_target(tmp_path, sample_params):
+    seg = make_segment()
+    result = make_result((seg,), sample_params, source_path=str(tmp_path / "Bayan.mp3"))
+    folder = write_all_outputs(result, tmp_path / "out")
+    (folder.parent / "Taken").mkdir()
+
+    try:
+        rename_output_folder(folder, "Bayan", "Taken")
+        assert False, "expected FileExistsError"
+    except FileExistsError:
+        pass
+    assert folder.exists()  # original untouched on failure
+
+
+def test_rename_output_folder_rejects_invalid_characters(tmp_path, sample_params):
+    seg = make_segment()
+    result = make_result((seg,), sample_params, source_path=str(tmp_path / "Bayan.mp3"))
+    folder = write_all_outputs(result, tmp_path / "out")
+
+    try:
+        rename_output_folder(folder, "Bayan", "Bad:Name")
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
+    assert folder.exists()

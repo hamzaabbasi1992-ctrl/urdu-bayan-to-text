@@ -14,6 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sys
 
 import pytest
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
 from app.core.models import Word
@@ -137,3 +138,255 @@ def test_dictionary_marker_respects_extra_words(qapp, sample_params):
 
     item = view._list.item(0)
     assert "📖" not in item.text()
+
+
+# --- right-click quick fixes ---
+
+
+def test_collapse_repeats_keeps_one_occurrence(qapp, sample_params):
+    seg = make_segment(text="ٹھیک ہے صبر صبر صبر بہت ضروری ہے", hallucination_pattern="صبر")
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+
+    view._collapse_repeats(0)
+
+    assert view._segments[0].display_text == "ٹھیک ہے صبر بہت ضروری ہے"
+    assert view._segments[0].is_corrected is True
+
+
+def test_collapse_repeats_handles_multi_word_phrase(qapp, sample_params):
+    seg = make_segment(
+        text="شروع اللہ اکبر اللہ اکبر اللہ اکبر ختم", hallucination_pattern="اللہ اکبر"
+    )
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+
+    view._collapse_repeats(0)
+
+    assert view._segments[0].display_text == "شروع اللہ اکبر ختم"
+
+
+def test_collapse_repeats_noop_without_pattern(qapp, sample_params):
+    seg = make_segment(text="کوئی تکرار نہیں", hallucination_pattern=None)
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+
+    view._collapse_repeats(0)
+
+    assert view._segments[0].corrected_text is None
+
+
+def test_replace_word_swaps_flagged_word_and_keeps_rest(qapp, sample_params):
+    seg = make_segment(text=f"ٹھیک {_GIBBERISH} ہے")
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+
+    view._replace_word(0, _GIBBERISH, "درست")
+
+    assert view._segments[0].display_text == "ٹھیک درست ہے"
+
+
+def test_replace_word_preserves_trailing_punctuation(qapp, sample_params):
+    seg = make_segment(text=f"ٹھیک {_GIBBERISH}۔")
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+
+    view._replace_word(0, _GIBBERISH, "درست")
+
+    assert view._segments[0].display_text == "ٹھیک درست۔"
+
+
+def test_replace_word_updates_row_marker(qapp, sample_params):
+    """After fixing the one flagged word, the 📖 marker should disappear -
+    the dictionary check recomputes live from the current display text."""
+    seg = make_segment(text=f"اور {_GIBBERISH}")
+    view = TranscriptView()
+    view.set_dictionary_settings(True, frozenset())
+    view.show_result(make_result((seg,), sample_params))
+    assert "📖" in view._list.item(0).text()
+
+    view._replace_word(0, _GIBBERISH, "اور")
+
+    assert "📖" not in view._list.item(0).text()
+
+
+def test_flagged_words_for_menu_combines_low_confidence_and_dictionary(qapp, sample_params):
+    words = (
+        Word(text="ٹھیک", start=0.0, end=0.5, probability=0.95),
+        Word(text="گڑبڑ", start=0.5, end=1.0, probability=0.10),
+    )
+    seg = make_segment(text=f"ٹھیک گڑبڑ {_GIBBERISH}", words=words)
+    view = TranscriptView()
+    view.set_dictionary_settings(True, frozenset())
+    view.show_result(make_result((seg,), sample_params))
+
+    flagged = view._flagged_words_for_menu(view._segments[0])
+
+    assert "گڑبڑ" in flagged
+    assert _GIBBERISH in flagged
+
+
+def test_context_menu_offers_collapse_action_for_hallucination(qapp, sample_params):
+    seg = make_segment(text="صبر صبر صبر بہت ضروری ہے", hallucination_pattern="صبر")
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+
+    menu = view._build_context_menu(view._list.item(0))
+
+    action_texts = [a.text() for a in menu.actions()]
+    assert "Remove repeated words (keep one)" in action_texts
+    assert "Edit full line…" in action_texts
+
+
+def test_context_menu_offers_replace_submenu_for_flagged_word(qapp, sample_params):
+    seg = make_segment(text=f"ٹھیک {_GIBBERISH}")
+    view = TranscriptView()
+    view.set_dictionary_settings(True, frozenset())
+    view.show_result(make_result((seg,), sample_params))
+
+    menu = view._build_context_menu(view._list.item(0))
+
+    action_texts = [a.text() for a in menu.actions()]
+    assert any(t == f'Replace "{_GIBBERISH}"' for t in action_texts)
+
+
+def test_context_menu_has_no_collapse_or_replace_for_clean_segment(qapp, sample_params):
+    seg = make_segment(text="بالکل ٹھیک ہے")
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+
+    menu = view._build_context_menu(view._list.item(0))
+
+    action_texts = [a.text() for a in menu.actions()]
+    assert action_texts == ["Edit full line…"]
+
+
+# --- Ask AI (opt-in, cloud-based) ---
+
+
+class _FakeAIWorker(QObject):
+    """Stands in for AICorrectionWorker without spinning a real QThread or
+    touching the network - .start() synchronously emits whatever result
+    the test configured via the class-level _next_result."""
+
+    succeeded = Signal(str)
+    failed = Signal(str)
+    finished = Signal()
+
+    _next_result: tuple[str, str] = ("succeeded", "")
+
+    def __init__(self, api_key, original_text, instruction, parent=None):
+        super().__init__(parent)
+        self.api_key = api_key
+        self.original_text = original_text
+        self.instruction = instruction
+
+    def isRunning(self) -> bool:
+        return False
+
+    def start(self) -> None:
+        kind, payload = type(self)._next_result
+        if kind == "succeeded":
+            self.succeeded.emit(payload)
+        else:
+            self.failed.emit(payload)
+        self.finished.emit()
+
+
+def _fake_ai_worker_class(monkeypatch, kind: str, payload: str):
+    cls = type("_FakeAIWorker", (_FakeAIWorker,), {"_next_result": (kind, payload)})
+    monkeypatch.setattr("app.gui.widgets.transcript_view.AICorrectionWorker", cls)
+    return cls
+
+
+def test_set_ai_settings_stores_api_key(qapp):
+    view = TranscriptView()
+    view.set_ai_settings("sk-ant-fake")
+    assert view._ai_api_key == "sk-ant-fake"
+
+
+def test_ask_ai_without_selection_shows_status_and_does_not_call_worker(qapp, sample_params, monkeypatch):
+    called = []
+    monkeypatch.setattr(
+        "app.gui.widgets.transcript_view.AICorrectionWorker",
+        lambda *a, **k: called.append(1),
+    )
+    view = TranscriptView()
+    view.show_result(make_result((make_segment(),), sample_params))
+    view._list.setCurrentRow(-1)
+
+    view._on_ask_ai_clicked()
+
+    assert "Select a line" in view._ai_status_label.text()
+    assert called == []
+
+
+def test_ask_ai_without_instruction_shows_status_and_does_not_call_worker(qapp, sample_params, monkeypatch):
+    called = []
+    monkeypatch.setattr(
+        "app.gui.widgets.transcript_view.AICorrectionWorker",
+        lambda *a, **k: called.append(1),
+    )
+    view = TranscriptView()
+    view.show_result(make_result((make_segment(),), sample_params))
+    view._list.setCurrentRow(0)
+    view._ai_instruction_edit.setText("   ")
+
+    view._on_ask_ai_clicked()
+
+    assert "Type an instruction" in view._ai_status_label.text()
+    assert called == []
+
+
+def test_ask_ai_success_shows_suggestion_and_accept_applies_it(qapp, sample_params, monkeypatch):
+    _fake_ai_worker_class(monkeypatch, "succeeded", "درست لفظ")
+    seg = make_segment(text="غلط لفظ")
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+    view.set_ai_settings("sk-ant-fake")
+    view._list.setCurrentRow(0)
+    view._ai_instruction_edit.setText("fix the spelling")
+
+    view._on_ask_ai_clicked()
+
+    assert view._ai_suggestion == "درست لفظ"
+    assert view._ai_accept_btn.isEnabled()
+    assert view._ai_reject_btn.isEnabled()
+
+    view._on_ai_accept()
+
+    assert view._segments[0].display_text == "درست لفظ"
+    assert not view._ai_accept_btn.isEnabled()
+    assert view._ai_suggestion is None
+
+
+def test_ask_ai_failure_shows_message_and_no_suggestion(qapp, sample_params, monkeypatch):
+    _fake_ai_worker_class(monkeypatch, "failed", "No Anthropic API key set - add one in Settings first.")
+    seg = make_segment(text="غلط لفظ")
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+    view._list.setCurrentRow(0)
+    view._ai_instruction_edit.setText("fix the spelling")
+
+    view._on_ask_ai_clicked()
+
+    assert "No Anthropic API key" in view._ai_status_label.text()
+    assert not view._ai_accept_btn.isEnabled()
+    assert view._ai_suggestion is None
+
+
+def test_ask_ai_reject_discards_suggestion_without_changing_segment(qapp, sample_params, monkeypatch):
+    _fake_ai_worker_class(monkeypatch, "succeeded", "درست لفظ")
+    seg = make_segment(text="غلط لفظ")
+    view = TranscriptView()
+    view.show_result(make_result((seg,), sample_params))
+    view.set_ai_settings("sk-ant-fake")
+    view._list.setCurrentRow(0)
+    view._ai_instruction_edit.setText("fix the spelling")
+    view._on_ask_ai_clicked()
+
+    view._on_ai_reject()
+
+    assert view._segments[0].display_text == "غلط لفظ"
+    assert view._ai_suggestion is None
+    assert not view._ai_accept_btn.isEnabled()

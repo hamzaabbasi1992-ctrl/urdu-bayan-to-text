@@ -29,6 +29,12 @@ class TranscriptionJob:
     error_message: str | None = None
     output_folder: Path | None = None
     result: TranscriptResult | None = None
+    # A user-chosen name (see FileQueuePanel's right-click Rename action),
+    # used for the output folder/filenames instead of the source file's own
+    # name. Set before a run to change what gets auto-generated, or after a
+    # run (which also renames the already-written files on disk) - see
+    # app.core.exporters.output_layout.write_all_outputs/rename_output_folder.
+    output_name_override: str | None = None
 
     @property
     def elapsed_seconds(self) -> float:
