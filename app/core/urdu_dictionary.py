@@ -28,6 +28,36 @@ from app.bootstrap import app_root
 # punctuation, so "لفظ۔" is checked as "لفظ".
 _PUNCTUATION = "۔،؟!.,?;:\"'()[]{}«»…"
 
+# Letter groups that are spelled differently but pronounced identically (or
+# near-identically) in standard Urdu - inherited from Arabic/Persian, where
+# each letter had a distinct sound Urdu doesn't preserve. This is a classic,
+# well-documented source of Urdu spelling mistakes even for native speakers,
+# and exactly where Whisper's *acoustic* misrecognitions land too - it hears
+# the right sound but the wrong letter is the one that ends up on the page.
+# Used only to *rank suggestions* below, never to decide is_known_word() -
+# collapsing these could turn a genuinely wrong word into a false "known"
+# match, which is a correctness risk this dictionary check must not take.
+# ح/ق are included for suggestion purposes even though careful Arabic-
+# influenced pronunciation (relevant in this app's Islamic-lecture context)
+# does distinguish them from ہ/ک - a wrong extra suggestion is harmless and
+# dismissible, a missed one isn't.
+_PHONETIC_NORMALIZE = str.maketrans(
+    {
+        "ص": "س",  # suad -> seen
+        "ث": "س",  # se -> seen
+        "ذ": "ز",  # zaal -> ze
+        "ض": "ز",  # zuad -> ze
+        "ظ": "ز",  # zoe -> ze
+        "ط": "ت",  # toe -> te
+        "ح": "ہ",  # bari he -> choti he
+        "ق": "ک",  # qaf -> kaf
+    }
+)
+
+
+def _phonetic_key(word: str) -> str:
+    return word.translate(_PHONETIC_NORMALIZE)
+
 
 def _wordlist_path():
     return app_root() / "resources" / "dictionaries" / "urdu_words.txt"
@@ -84,6 +114,16 @@ def suggest_corrections(word: str, extra_words: frozenset[str] = frozenset(), li
     convenience for the review UI's right-click "replace with" menu - like
     the rest of this module, advisory only; nothing is ever applied without
     the user explicitly picking a suggestion.
+
+    Two passes: a plain spelling-similarity pass (as before), plus a
+    phonetic pass that compares homophone-collapsed forms (see
+    _PHONETIC_NORMALIZE) - this catches/ranks-higher the specific case a
+    single-letter difflib comparison can miss or under-rank: a word with
+    more than one homophone-letter substitution, where each individual swap
+    only costs a little spelling-similarity but the total can drop the raw
+    ratio below the cutoff even though the word is phonetically an exact
+    match. Spelling matches are listed first (unchanged ranking from
+    before), phonetic-only matches appended after.
     """
     core = _normalize(word)
     if not core:
@@ -92,4 +132,22 @@ def suggest_corrections(word: str, extra_words: frozenset[str] = frozenset(), li
     # Cheap length pre-filter before difflib's SequenceMatcher, so a
     # right-click doesn't score all ~150k dictionary entries every time.
     nearby = [c for c in candidates if abs(len(c) - len(core)) <= 2]
-    return difflib.get_close_matches(core, nearby, n=limit, cutoff=0.6)
+
+    spelling_matches = difflib.get_close_matches(core, nearby, n=limit, cutoff=0.6)
+
+    # A dict keyed by phonetic form would silently drop every candidate but
+    # one whenever two real dictionary words collapse to the same phonetic
+    # key (common - see _PHONETIC_NORMALIZE's letter groups) - a list per
+    # key keeps every original spelling in play instead of losing all but
+    # an arbitrary survivor.
+    phonetic_index: dict[str, list[str]] = {}
+    for c in nearby:
+        phonetic_index.setdefault(_phonetic_key(c), []).append(c)
+    phonetic_hits = difflib.get_close_matches(_phonetic_key(core), list(phonetic_index), n=limit, cutoff=0.6)
+
+    merged = list(spelling_matches)
+    for key in phonetic_hits:
+        for candidate in phonetic_index[key]:
+            if candidate not in merged:
+                merged.append(candidate)
+    return merged[:limit]

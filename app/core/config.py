@@ -106,6 +106,16 @@ class Settings:
     # affect decoding at all.
     enable_dictionary_check: bool = False
 
+    # --- Quran-quotation check --------------------------------------------
+    # Off by default, same reasoning as enable_dictionary_check above - it's
+    # a display-time aid (see app.core.quran_reference), never touches the
+    # transcript, and is excluded from decoding_fingerprint() for the same
+    # reason. Kept separate from enable_dictionary_check since it's a
+    # different, more targeted signal (fuzzy-matches against actual Quran
+    # text rather than a general wordlist) that a user with little Quranic
+    # quotation in their content may not want cluttering the view.
+    enable_quran_check: bool = False
+
     # --- voice activity detection (sub-parameters of vad_filter) -----------------
     # Exposed for experimentation, but left at faster-whisper's own
     # well-tested library defaults rather than guessed overrides - there's
@@ -131,16 +141,47 @@ class Settings:
 
     # --- app-level ------------------------------------------------------
     output_folder: str = field(default_factory=lambda: str(default_output_dir()))
+    # window_width/height store the *restored* (non-maximized) size - see
+    # MainWindow.closeEvent, which reads normalGeometry() rather than
+    # width()/height() so a maximized close doesn't persist the full-screen
+    # dimensions as if they were the normal window size. window_maximized is
+    # what actually decides whether startup calls showMaximized() vs resize()
+    # - previously this app only ever resized to a saved pixel size with no
+    # regard for maximized state or the current screen's actual bounds, so
+    # closing maximized on one machine (or a different resolution) reopened
+    # as an oddly-sized, non-maximized window that needed re-maximizing by
+    # hand every time.
     window_width: int = 1150
     window_height: int = 760
+    window_maximized: bool = False
     # Remembered so the "Add Files…"/"Add Folder…" pickers reopen where the
     # user left off, instead of always starting from the OS default location.
     last_browse_folder: str = ""
-    # --- AI-assisted correction (opt-in, cloud-based) -----------------------
-    # Empty by default - unlike every other feature in this app, using this
-    # sends the selected transcript line to Anthropic's servers rather than
-    # staying fully offline. See app.core.ai_correction.
+    # --- AI-assisted correction (opt-in) -------------------------------------
+    # "ollama" (local, free, no API key/billing) is the default - the other
+    # three are cloud providers, each opt-in and each keeping its own key
+    # (rather than one shared field) so a user can have more than one set up
+    # and switch without re-entering a key every time - e.g. after hitting a
+    # billing issue with one, per a real incident this was added for. See
+    # app.core.ai_correction/ai_review and app.core.ai_providers for all four
+    # backends.
+    ai_provider: str = "ollama"  # one of app.core.ai_providers.PROVIDERS
+    # Not a secret - which locally-installed Ollama model to ask (see
+    # app.core.ai_providers.ollama_provider). Kept alongside the real API
+    # keys below since effective_ai_api_key() hands it through the exact same
+    # slot every provider module's request_text() reads its credential from.
+    ollama_model: str = "qwen2.5:7b-instruct"
     anthropic_api_key: str = ""
+    openai_api_key: str = ""
+    google_api_key: str = ""
+
+    def effective_ai_api_key(self) -> str:
+        return {
+            "ollama": self.ollama_model,
+            "anthropic": self.anthropic_api_key,
+            "openai": self.openai_api_key,
+            "google": self.google_api_key,
+        }.get(self.ai_provider, "")
 
     def effective_initial_prompt(self) -> str | None:
         """Combine the free-text prompt and the terminology dictionary hints.

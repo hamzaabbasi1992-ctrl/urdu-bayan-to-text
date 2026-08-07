@@ -24,6 +24,11 @@ class AudioPlayer(QWidget):
         self._player = QMediaPlayer(self)
         self._audio_output = QAudioOutput(self)
         self._player.setAudioOutput(self._audio_output)
+        # Set by play_range() below, cleared once reached - lets a single
+        # flagged word be played in isolation (e.g. from the transcript
+        # view's right-click menu) without a dedicated "clip" file, by just
+        # pausing playback once position passes the requested end point.
+        self._range_end_ms: int | None = None
 
         self._play_btn = QPushButton("Play")
         self._play_btn.setEnabled(False)
@@ -59,9 +64,18 @@ class AudioPlayer(QWidget):
         self._play_btn.setText("Play")
 
     def seek_to_seconds(self, seconds: float) -> None:
+        self._range_end_ms = None  # a plain seek cancels any pending range-stop
         self._player.setPosition(int(seconds * 1000))
         if self._player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
             self._player.play()
+
+    def play_range(self, start_seconds: float, end_seconds: float) -> None:
+        """Play just [start_seconds, end_seconds), then pause - used to
+        re-listen to a single flagged word in isolation rather than the
+        whole line, at whatever speed is currently selected."""
+        self._range_end_ms = int(end_seconds * 1000)
+        self._player.setPosition(int(start_seconds * 1000))
+        self._player.play()
 
     def _toggle_play(self) -> None:
         if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -77,6 +91,9 @@ class AudioPlayer(QWidget):
         self._position_slider.setValue(position_ms)
         self._position_slider.blockSignals(False)
         self._update_time_label(position_ms)
+        if self._range_end_ms is not None and position_ms >= self._range_end_ms:
+            self._range_end_ms = None
+            self._player.pause()
 
     def _on_duration_changed(self, duration_ms: int) -> None:
         self._position_slider.setRange(0, duration_ms)

@@ -36,6 +36,10 @@ def queue_file() -> Path:
     return app_data_dir() / "queue.json"
 
 
+def correction_memory_file() -> Path:
+    return app_data_dir() / "correction_memory.json"
+
+
 def logs_dir() -> Path:
     path = app_data_dir() / "logs"
     path.mkdir(parents=True, exist_ok=True)

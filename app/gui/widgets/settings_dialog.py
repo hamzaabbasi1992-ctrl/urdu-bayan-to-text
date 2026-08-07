@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.ai_providers import PROVIDER_DISPLAY_NAMES, PROVIDERS
 from app.core.config import Settings
 from app.core.hardware import cuda_available
 from app.core.model_registry import SUPPORTED_MODELS
@@ -242,6 +243,16 @@ class SettingsDialog(QDialog):
             "never rewrites the transcript."
         )
 
+        self._quran_check_check = QCheckBox("Flag likely-misquoted Quranic verses (experimental)")
+        self._quran_check_check.setChecked(settings.enable_quran_check)
+        self._quran_check_check.setToolTip(
+            "Off by default. Fuzzy-matches a line against the actual Quran text (6236 verses) to "
+            "catch a misrecognized word inside an otherwise-correct ayat - more targeted than the "
+            "dictionary check above, since the Quran's text is fixed and known. Still advisory only -\n"
+            "never rewrites the transcript, and won't catch every short verse or a quote split across\n"
+            "two lines."
+        )
+
         self._vad_threshold_spin = QDoubleSpinBox()
         self._vad_threshold_spin.setRange(0.0, 1.0)
         self._vad_threshold_spin.setSingleStep(0.05)
@@ -269,15 +280,34 @@ class SettingsDialog(QDialog):
         vad_note = QLabel("VAD (voice activity detection) fine-tuning - left at faster-whisper's own defaults unless you change them.")
         vad_note.setWordWrap(True)
 
+        self._ai_provider_box = QComboBox()
+        for provider in PROVIDERS:
+            self._ai_provider_box.addItem(PROVIDER_DISPLAY_NAMES[provider], userData=provider)
+        provider_index = self._ai_provider_box.findData(settings.ai_provider)
+        self._ai_provider_box.setCurrentIndex(provider_index if provider_index >= 0 else 0)
+        ai_provider_note = QLabel(
+            "Which provider the \"Ask AI\" panel and \"AI Review Transcript\" use. Ollama runs "
+            "locally and free - no account, key, or internet needed, just the Ollama app "
+            "(ollama.com) installed with a model pulled. The other three are cloud providers: "
+            "using one sends transcript text to that provider's servers, and each keeps its own "
+            "key below so you can switch without re-entering one."
+        )
+        ai_provider_note.setWordWrap(True)
+
+        self._ollama_model_edit = QLineEdit(settings.ollama_model)
+        self._ollama_model_edit.setPlaceholderText("qwen2.5:7b-instruct - the model name as shown by `ollama list`")
+
         self._anthropic_key_edit = QLineEdit(settings.anthropic_api_key)
         self._anthropic_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self._anthropic_key_edit.setPlaceholderText("sk-ant-…")
-        anthropic_key_note = QLabel(
-            "Only needed for the transcript view's \"Ask AI\" correction panel. Unlike everything "
-            "else in this app, using it sends the selected line to Anthropic's servers - get a key "
-            "at console.anthropic.com. Leave blank to keep the app fully offline."
-        )
-        anthropic_key_note.setWordWrap(True)
+        self._anthropic_key_edit.setPlaceholderText("sk-ant-… - get one at console.anthropic.com")
+
+        self._openai_key_edit = QLineEdit(settings.openai_api_key)
+        self._openai_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self._openai_key_edit.setPlaceholderText("sk-… - get one at platform.openai.com")
+
+        self._google_key_edit = QLineEdit(settings.google_api_key)
+        self._google_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self._google_key_edit.setPlaceholderText("AIza… - get one at aistudio.google.com (has a free tier)")
 
         form = QFormLayout()
         form.addRow(self._condition_check)
@@ -296,13 +326,18 @@ class SettingsDialog(QDialog):
         form.addRow("Custom dictionary", self._custom_dictionary_edit)
         form.addRow(custom_dictionary_note)
         form.addRow(self._dictionary_check_check)
+        form.addRow(self._quran_check_check)
         form.addRow(vad_note)
         form.addRow("VAD speech threshold", self._vad_threshold_spin)
         form.addRow("VAD min silence (ms)", self._vad_min_silence_spin)
         form.addRow("VAD speech padding (ms)", self._vad_speech_pad_spin)
         form.addRow("VAD max chunk length (s)", self._vad_max_speech_spin)
+        form.addRow("AI provider", self._ai_provider_box)
+        form.addRow(ai_provider_note)
+        form.addRow("Ollama model", self._ollama_model_edit)
         form.addRow("Anthropic API key", self._anthropic_key_edit)
-        form.addRow(anthropic_key_note)
+        form.addRow("OpenAI API key", self._openai_key_edit)
+        form.addRow("Google AI API key", self._google_key_edit)
 
         widget = QWidget()
         widget.setLayout(form)
@@ -366,8 +401,13 @@ class SettingsDialog(QDialog):
         settings.islamic_terms = self._islamic_terms_edit.toPlainText().strip()
         settings.custom_dictionary = self._custom_dictionary_edit.toPlainText().strip()
         settings.enable_dictionary_check = self._dictionary_check_check.isChecked()
+        settings.enable_quran_check = self._quran_check_check.isChecked()
         settings.vad_threshold = self._vad_threshold_spin.value()
         settings.vad_min_silence_duration_ms = self._vad_min_silence_spin.value()
         settings.vad_speech_pad_ms = self._vad_speech_pad_spin.value()
         settings.vad_max_speech_duration_s = self._vad_max_speech_spin.value()
+        settings.ai_provider = self._ai_provider_box.currentData()
+        settings.ollama_model = self._ollama_model_edit.text().strip()
         settings.anthropic_api_key = self._anthropic_key_edit.text().strip()
+        settings.openai_api_key = self._openai_key_edit.text().strip()
+        settings.google_api_key = self._google_key_edit.text().strip()

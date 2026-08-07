@@ -7,6 +7,15 @@ python-docx>=1.1.2
 orjson>=3.10.0
 tqdm>=4.66.0
 anthropic>=0.120.0
+# The other AI providers selectable in Settings for "Ask AI"/"AI Review
+# Transcript" (see app.core.ai_providers) - only whichever one is actually
+# selected is ever called at runtime. Ollama (local, free, the default) is
+# a plain HTTP call to a locally-running Ollama server, no SDK needed -
+# httpx is already a transitive dependency of anthropic/openai/google-genai,
+# but pinned directly here too since two provider modules now import it by name.
+openai>=2.53.0
+google-genai>=2.16.0
+httpx>=0.27.0
 # CTranslate2 bundles cuDNN but not cuBLAS - GPU transcription needs this for
 # cublas64_12.dll. See app.bootstrap.ensure_cuda_dll_directories. Harmless
 # (and its DLLs simply go unused) on a CPU-only machine.
