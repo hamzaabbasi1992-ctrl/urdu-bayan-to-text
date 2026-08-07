@@ -28,7 +28,7 @@ SegmentCallback = Callable[[Segment, float], None]
 StageCallback = Callable[[str, bool], None]
 
 
-def _build_params(settings: Settings) -> TranscriptionParams:
+def build_params(settings: Settings) -> TranscriptionParams:
     return TranscriptionParams(
         model_name=settings.model_name,
         task=settings.task,
@@ -188,7 +188,7 @@ class TranscriptionEngine:
                     float(info.language_probability) if info.language_probability is not None else None
                 ),
                 segments=tuple(segments),
-                params=_build_params(settings),
+                params=build_params(settings),
             )
         finally:
             if cleanup_path is not None:

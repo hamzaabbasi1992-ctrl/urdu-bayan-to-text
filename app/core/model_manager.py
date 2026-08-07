@@ -113,6 +113,37 @@ class ModelManager:
         _LOGGER.info(
             "Converting %r to CTranslate2 (%s) at %s (one-time, may take a while)", repo_id, compute_type, output_dir
         )
-        converter = TransformersConverter(repo_id)
+        # preprocessor_config.json carries the feature extractor's mel-bin count
+        # (128 for large-v3 architectures, 80 for older ones) - without it,
+        # faster_whisper silently defaults to 80, which mismatches a real
+        # large-v3 model's encoder and fails every transcription with a
+        # "Invalid input features shape" error. tokenizer.json is deliberately
+        # NOT requested here: fine-tuned Whisper checkpoints on the Hub often
+        # ship only the slow (vocab.json/merges.txt) tokenizer, not a fast
+        # tokenizer.json, and copy_files errors out entirely if a requested
+        # file doesn't exist in the source repo.
+        converter = TransformersConverter(repo_id, copy_files=["preprocessor_config.json", "tokenizer_config.json"])
         converter.convert(str(output_dir), quantization=compute_type)
+
+        tokenizer_path = output_dir / "tokenizer.json"
+        if not tokenizer_path.exists():
+            # Confirmed by direct reproduction: faster_whisper's own fallback
+            # here (openai/whisper-tiny's tokenizer, hardcoded in its
+            # WhisperModel.__init__) is NOT safe for a large-v3 architecture -
+            # v3 changed the multilingual vocabulary from earlier Whisper
+            # sizes, so the wrong tokenizer maps the <|ur|>/<|transcribe|>
+            # prompt tokens to the wrong ids and the model decodes complete
+            # garbage (observed: fluent English or romanized-Latin output
+            # instead of Urdu script, despite task="transcribe"/language="ur"
+            # being passed correctly). Every model this app supports is a
+            # large-v3-family checkpoint, so openai/whisper-large-v3's own
+            # tokenizer is the correct fallback, not whisper-tiny's.
+            import shutil
+
+            from huggingface_hub import hf_hub_download
+
+            output_dir.mkdir(parents=True, exist_ok=True)
+            fallback_tokenizer = hf_hub_download("openai/whisper-large-v3", "tokenizer.json")
+            shutil.copy(fallback_tokenizer, tokenizer_path)
+
         return output_dir

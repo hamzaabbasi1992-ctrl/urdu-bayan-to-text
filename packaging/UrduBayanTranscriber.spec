@@ -23,6 +23,19 @@ urdu_wordlist = project_root / "resources" / "dictionaries" / "urdu_words.txt"
 if urdu_wordlist.exists():
     datas.append((str(urdu_wordlist), "resources/dictionaries"))
 
+# The bundled Quran text + surah names for the opt-in Quran-quotation check
+# (app.core.quran_reference) - same reasoning as the wordlist above.
+quran_dir = project_root / "resources" / "quran"
+if quran_dir.is_dir():
+    datas.append((str(quran_dir), "resources/quran"))
+
+# The app icon (.ico, for the exe/shortcut) and the generated spin-box arrow
+# glyphs the dark theme references (see app.gui.theme) - Qt's own built-in
+# spin arrows don't render visibly against this theme, real image assets do.
+icon_dir = project_root / "resources" / "icon"
+if icon_dir.is_dir():
+    datas.append((str(icon_dir), "resources/icon"))
+
 # faster_whisper ships a non-Python data file (its Silero VAD .onnx model)
 # that PyInstaller's import-based analysis can't discover on its own -
 # there's no community hook for this package (unlike av/numpy/etc, which
@@ -47,6 +60,8 @@ a = Analysis(  # noqa: F821
         "pydub",
         "orjson",
         "anthropic",
+        "openai",
+        "google.genai",
         # NOT included: transformers/torch. They're only used by
         # ModelManager's lazy on-the-fly-conversion fallback (the
         # "large-v3-urdu-full" model, or a custom unconverted HF repo) - real
@@ -81,6 +96,7 @@ exe = EXE(  # noqa: F821
     [],
     exclude_binaries=True,
     name="UrduBayanTranscriber",
+    icon=str(project_root / "resources" / "icon" / "app.ico"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

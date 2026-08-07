@@ -40,12 +40,20 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Urdu Bayan Transcriber")
 
         self._settings = Settings.load()
-        self.resize(self._settings.window_width, self._settings.window_height)
+        self._restore_window_geometry()
 
         self._model_manager = ModelManager()
         self._checkpoints = CheckpointStore()
         self._jobs: list[TranscriptionJob] = load_queue()
         self._worker: TranscriptionWorker | None = None
+        # Tracks whichever job is actually RUNNING right now - distinct from
+        # self._queue_panel.current_selected_job(), which is just whatever
+        # the user has clicked on and may be a different, already-finished
+        # file. Needed so Pause/Resume can update that job's is_paused flag
+        # and refresh its row immediately, since no further job_updated
+        # signal will arrive on its own while genuinely paused (the worker
+        # thread is blocked, not producing new segments).
+        self._running_job: TranscriptionJob | None = None
 
         self._queue_panel = FileQueuePanel()
         self._queue_panel.set_browse_folder(self._settings.last_browse_folder)
@@ -55,7 +63,8 @@ class MainWindow(QMainWindow):
         self._transcript_view.set_dictionary_settings(
             self._settings.enable_dictionary_check, self._settings.effective_dictionary_extra_words()
         )
-        self._transcript_view.set_ai_settings(self._settings.anthropic_api_key)
+        self._transcript_view.set_quran_settings(self._settings.enable_quran_check)
+        self._transcript_view.set_ai_settings(self._settings.ai_provider, self._settings.effective_ai_api_key())
         self._audio_player = AudioPlayer()
 
         left_widget = QWidget()
@@ -79,6 +88,30 @@ class MainWindow(QMainWindow):
         self._wire_signals()
         self.statusBar().showMessage(self._status_message())
 
+    def _restore_window_geometry(self) -> None:
+        """Clamp the saved size to the current screen before applying it -
+        a size saved on a different (e.g. larger) monitor must not overflow
+        a smaller one, which is what "auto for every machine" means here:
+        this runs fresh on every launch against whatever screen is actually
+        available now, not whatever was available when it was last saved.
+        Also restores maximized state explicitly via showMaximized() rather
+        than just resizing to a saved pixel size - previously closing the
+        app maximized reopened as a plain, oddly-sized window that needed
+        re-maximizing by hand every time, since only the width/height
+        number was ever persisted, never whether it had been maximized.
+        """
+        screen = self.screen() or QApplication.primaryScreen()
+        available = screen.availableGeometry() if screen is not None else None
+
+        width, height = self._settings.window_width, self._settings.window_height
+        if available is not None:
+            width = min(width, available.width())
+            height = min(height, available.height())
+        self.resize(max(width, 600), max(height, 400))
+
+        if self._settings.window_maximized:
+            self.showMaximized()
+
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
         open_action = file_menu.addAction("Open Transcript…")
@@ -101,6 +134,7 @@ class MainWindow(QMainWindow):
         self._progress_panel.cancel_requested.connect(self._cancel_batch)
 
         self._transcript_view.segment_clicked.connect(self._audio_player.seek_to_seconds)
+        self._transcript_view.word_play_requested.connect(self._audio_player.play_range)
         self._transcript_view.save_requested.connect(self._on_save_corrections)
 
     # --- queue management ---------------------------------------------------
@@ -155,8 +189,12 @@ class MainWindow(QMainWindow):
 
     def _on_file_selected(self, job: TranscriptionJob | None) -> None:
         self._transcript_view.show_result(job.result if job else None)
-        if job is not None and job.source_path.exists():
+        has_audio = job is not None and job.source_path.exists()
+        if has_audio:
             self._audio_player.load(job.source_path)
+        self._transcript_view.set_recheck_context(
+            job.source_path if has_audio else None, self._settings, self._model_manager
+        )
 
     def _on_save_corrections(self) -> None:
         """Re-export every format for the currently selected job using the
@@ -249,6 +287,20 @@ class MainWindow(QMainWindow):
         return f"Model: {self._settings.model_name}  |  Preset: {preset_name}  |  Output: {self._settings.output_folder}"
 
     def _open_settings(self) -> None:
+        # apply_to() below mutates self._settings in place, and that same
+        # object is handed by reference to the background TranscriptionWorker/
+        # JobQueue for the duration of a batch - applying a change while one
+        # is running would hand the in-flight (or next-queued) file some
+        # inconsistent mix of old/new parameters. Blocking outright, rather
+        # than e.g. queuing the change, keeps the mental model simple: what
+        # you see in Settings is exactly what the next batch will use.
+        if self._worker is not None and self._worker.isRunning():
+            QMessageBox.information(
+                self,
+                "Transcription running",
+                "Settings can't be changed while a transcription is running - pause or stop it first.",
+            )
+            return
         dialog = SettingsDialog(self._settings, self)
         if dialog.exec():
             dialog.apply_to(self._settings)
@@ -256,7 +308,8 @@ class MainWindow(QMainWindow):
             self._transcript_view.set_dictionary_settings(
                 self._settings.enable_dictionary_check, self._settings.effective_dictionary_extra_words()
             )
-            self._transcript_view.set_ai_settings(self._settings.anthropic_api_key)
+            self._transcript_view.set_quran_settings(self._settings.enable_quran_check)
+            self._transcript_view.set_ai_settings(self._settings.ai_provider, self._settings.effective_ai_api_key())
             self.statusBar().showMessage(self._status_message())
 
     # --- batch control ---------------------------------------------------------
@@ -266,6 +319,22 @@ class MainWindow(QMainWindow):
             return
         if self._worker is not None and self._worker.isRunning():
             return
+
+        # Reload from disk rather than trusting whatever's already in memory -
+        # picks up any settings change made since this window opened (via the
+        # Settings dialog in a way that didn't reach this instance, or a
+        # direct edit to config.json) without requiring a full app restart.
+        # Safe to just replace outright: every path that changes settings
+        # already calls Settings.save() in the same breath (see
+        # SettingsDialog's apply_to+save in _open_settings below), so the
+        # in-memory copy should already match disk anyway - this is a
+        # robustness net, not a behavior change for the normal case.
+        self._settings = Settings.load()
+        self._transcript_view.set_dictionary_settings(
+            self._settings.enable_dictionary_check, self._settings.effective_dictionary_extra_words()
+        )
+        self._transcript_view.set_quran_settings(self._settings.enable_quran_check)
+        self._transcript_view.set_ai_settings(self._settings.ai_provider, self._settings.effective_ai_api_key())
 
         pending_jobs = [job for job in self._jobs if job.status in _RESUMABLE_STATUSES]
         if not pending_jobs:
@@ -300,16 +369,32 @@ class MainWindow(QMainWindow):
     def _pause_batch(self) -> None:
         if self._worker is not None:
             self._worker.pause()
+        self._set_running_job_paused(True)
 
     def _resume_batch(self) -> None:
         if self._worker is not None:
             self._worker.resume()
+        self._set_running_job_paused(False)
+
+    def _set_running_job_paused(self, paused: bool) -> None:
+        """Update the currently-running job's paused flag and refresh its
+        display immediately - needed because no further job_updated signal
+        arrives on its own while genuinely paused (see self._running_job)."""
+        if self._running_job is None:
+            return
+        self._running_job.is_paused = paused
+        self._queue_panel.refresh_job(self._running_job)
+        self._progress_panel.update_job(self._running_job)
 
     def _cancel_batch(self) -> None:
         if self._worker is not None:
             self._worker.cancel()
 
     def _on_job_updated(self, job: TranscriptionJob) -> None:
+        if job.status == JobStatus.RUNNING:
+            self._running_job = job
+        elif self._running_job is job:
+            self._running_job = None
         self._queue_panel.refresh_job(job)
         self._save_queue()
         if job.status == JobStatus.RUNNING:
@@ -328,8 +413,9 @@ class MainWindow(QMainWindow):
         self._transcript_view.append_segment(segment)
 
     def _on_batch_finished(self) -> None:
-        self._progress_panel.set_running_state(False)
+        self._progress_panel.reset()
         self._worker = None
+        self._running_job = None
 
         done = sum(1 for job in self._jobs if job.status == JobStatus.DONE)
         errors = sum(1 for job in self._jobs if job.status == JobStatus.ERROR)
@@ -347,8 +433,9 @@ class MainWindow(QMainWindow):
             os.startfile(self._settings.output_folder)  # noqa: S606 - user-initiated, opening own output folder
 
     def _on_batch_failed(self, message: str) -> None:
-        self._progress_panel.set_running_state(False)
+        self._progress_panel.reset()
         self._worker = None
+        self._running_job = None
         QMessageBox.critical(self, "Batch failed", message)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override signature
@@ -357,8 +444,9 @@ class MainWindow(QMainWindow):
                 self,
                 "Transcription in progress",
                 "A transcription is still running. Close anyway?\n\n"
-                "Your progress is checkpointed, so nothing is lost - the current file will "
-                "resume from where it stopped the next time you run it.",
+                "Nothing is lost either way: if the current file is at least halfway done, "
+                "it'll be finished as Done with what's transcribed so far; otherwise it's "
+                "checkpointed and will resume from where it stopped next time you run it.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -383,7 +471,13 @@ class MainWindow(QMainWindow):
                 _LOGGER.warning("Worker did not stop within 30s on close; forcing termination")
                 self._worker.terminate()
                 self._worker.wait(2000)
-        self._settings.window_width = self.width()
-        self._settings.window_height = self.height()
+        # normalGeometry(), not width()/height(): while maximized, those
+        # return the full-screen size, which would then get restored as if
+        # it were the normal (non-maximized) size - normalGeometry() is
+        # what the window's size would be if un-maximized right now.
+        normal_size = self.normalGeometry()
+        self._settings.window_width = normal_size.width()
+        self._settings.window_height = normal_size.height()
+        self._settings.window_maximized = self.isMaximized()
         self._settings.save()
         super().closeEvent(event)

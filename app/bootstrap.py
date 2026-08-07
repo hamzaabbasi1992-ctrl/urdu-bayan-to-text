@@ -49,9 +49,20 @@ def ensure_cuda_dll_directories() -> None:
     CTranslate2 bundles cuDNN but not cuBLAS - GPU inference needs
     cublas64_12.dll from a separately pip-installed nvidia-*-cu12 package,
     which CTranslate2 has no way to know the location of on its own. Must
-    run before `ctranslate2` is imported anywhere, since
-    `os.add_dll_directory` only affects DLL loads that happen after it's
-    called. A no-op if no such package is installed (e.g. CPU-only setups).
+    run before `ctranslate2` is imported anywhere.
+
+    Both PATH and os.add_dll_directory are set, not just the latter:
+    os.add_dll_directory alone (the original approach here) turned out to be
+    insufficient in practice - confirmed by reproducing the "Library
+    cublas64_12.dll is not found or cannot be loaded" failure live even with
+    it in place. CTranslate2 resolves cuBLAS at the actual GPU-compute call
+    (not at import time), and that lookup does not honor
+    AddDllDirectory-registered directories the way plain LoadLibrary-by-name
+    calls elsewhere in the process do - only prepending to PATH itself made
+    the real WhisperModel.transcribe() call succeed. Kept alongside
+    os.add_dll_directory anyway since that's still the documented, correct
+    mechanism for anything else (e.g. ctypes-based lookups) that does
+    respect it.
     """
     if sys.platform != "win32":
         return
@@ -62,6 +73,7 @@ def ensure_cuda_dll_directories() -> None:
         if not nvidia_dir.is_dir():
             continue
         for bin_dir in nvidia_dir.glob("*/bin"):
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
             try:
                 os.add_dll_directory(str(bin_dir))
             except OSError:

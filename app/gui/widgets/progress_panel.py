@@ -27,7 +27,12 @@ class ProgressPanel(QWidget):
         self._start_btn = QPushButton("Start")
         self._pause_btn = QPushButton("Pause")
         self._resume_btn = QPushButton("Resume")
-        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn = QPushButton("Stop")
+        self._cancel_btn.setToolTip(
+            "Stops the current file. If it's at least halfway done, it's kept and finished as Done\n"
+            "with whatever was transcribed so far - otherwise it's cancelled and resumes from here\n"
+            "next time you run it. Any other queued files are also stopped."
+        )
         self._pause_btn.setEnabled(False)
         self._resume_btn.setEnabled(False)
         self._cancel_btn.setEnabled(False)
@@ -71,7 +76,8 @@ class ProgressPanel(QWidget):
 
     def update_job(self, job: TranscriptionJob) -> None:
         self._progress_bar.setRange(0, 100)  # self-heal out of any indeterminate state
-        self._current_label.setText(f"Processing: {job.source_path.name}")
+        verb = "Paused" if job.is_paused else "Processing"
+        self._current_label.setText(f"{verb}: {job.source_path.name}")
         self._progress_bar.setValue(int(job.progress_fraction * 100))
         self._elapsed_label.setText(f"Elapsed: {format_hms(job.elapsed_seconds)}")
         remaining = job.estimated_remaining_seconds

@@ -127,6 +127,74 @@ def test_cancel_mid_batch_stops_remaining_jobs(tmp_path, settings, batch_logger)
     assert engine.call_count == 1, "the engine must never be invoked for a job queued after cancellation"
 
 
+def test_stop_past_50_percent_finalizes_as_done_with_partial_segments(tmp_path, settings, batch_logger):
+    """The Stop feature: a file cancelled well into its run shouldn't throw
+    away real, substantial work - past _STOP_KEEP_THRESHOLD it's finalized
+    as Done using whatever was checkpointed so far instead of Cancelled."""
+    audio = _real_file(tmp_path)
+    checkpoints = CheckpointStore(tmp_path / "cp.sqlite")
+    control = JobControl()
+
+    class StoppingEngine(FakeEngine):
+        def transcribe_file(self, audio_path, settings, control, on_segment=None, on_stage=None,
+                             resume_from_seconds=0.0, prior_segments=()):
+            self.call_count += 1
+            seg = make_segment(index=0, start=0.0, end=6.0, text="partial but real text")
+            if on_segment:
+                on_segment(seg, 10.0)  # 6 of 10s recognized -> 60%, past the threshold
+            control.cancel()  # simulate Stop being clicked now
+            control.checkpoint()  # raises Cancelled, same as a real interruption
+
+    engine = StoppingEngine()
+    queue = JobQueue(engine, checkpoints)
+    job = TranscriptionJob(source_path=audio)
+
+    queue.run([job], settings, control, batch_logger)
+
+    assert job.status == JobStatus.DONE
+    assert job.progress_fraction == pytest.approx(0.6)
+    assert job.result is not None
+    assert [s.text for s in job.result.segments] == ["partial but real text"]
+    assert job.output_folder is not None
+    assert (job.output_folder / "Bayan.txt").exists()
+
+    fp = checkpoints.compute_fingerprint(audio, settings.decoding_fingerprint())
+    remaining, _ = checkpoints.get_resume_point(audio, fp)
+    assert remaining == [], "checkpoint should be cleared once finalized - nothing left to resume"
+
+
+def test_stop_before_50_percent_still_cancels_and_keeps_checkpoint(tmp_path, settings, batch_logger):
+    """Below the threshold, Stop behaves exactly like the old Cancel:
+    resumable, not finalized - too little work done to be worth keeping as
+    a "final" transcript."""
+    audio = _real_file(tmp_path)
+    checkpoints = CheckpointStore(tmp_path / "cp.sqlite")
+    control = JobControl()
+
+    class StoppingEngine(FakeEngine):
+        def transcribe_file(self, audio_path, settings, control, on_segment=None, on_stage=None,
+                             resume_from_seconds=0.0, prior_segments=()):
+            self.call_count += 1
+            seg = make_segment(index=0, start=0.0, end=3.0, text="only a little so far")
+            if on_segment:
+                on_segment(seg, 10.0)  # 30% done - below the threshold
+            control.cancel()
+            control.checkpoint()
+
+    engine = StoppingEngine()
+    queue = JobQueue(engine, checkpoints)
+    job = TranscriptionJob(source_path=audio)
+
+    queue.run([job], settings, control, batch_logger)
+
+    assert job.status == JobStatus.CANCELLED
+    assert job.result is None
+
+    fp = checkpoints.compute_fingerprint(audio, settings.decoding_fingerprint())
+    remaining, _ = checkpoints.get_resume_point(audio, fp)
+    assert len(remaining) == 1, "checkpoint must be kept so the file can resume, not restart from scratch"
+
+
 def test_conflicting_process_is_skipped_without_calling_engine(tmp_path, settings, batch_logger):
     """The concurrency guard: if another live process already claimed this
     exact file, the engine must never be invoked for it (which would risk

@@ -29,6 +29,12 @@ class TranscriptionJob:
     error_message: str | None = None
     output_folder: Path | None = None
     result: TranscriptResult | None = None
+    # Transient UI state only - never persisted (see queue_store.save_queue,
+    # which whitelists which fields get written) and meaningless once status
+    # moves off RUNNING. Set by MainWindow's pause/resume handlers so the
+    # queue list can show "Paused" instead of leaving "Transcribing..." up
+    # while nothing is actually happening.
+    is_paused: bool = False
     # A user-chosen name (see FileQueuePanel's right-click Rename action),
     # used for the output folder/filenames instead of the source file's own
     # name. Set before a run to change what gets auto-generated, or after a

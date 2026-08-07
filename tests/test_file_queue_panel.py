@@ -82,6 +82,21 @@ def test_row_text_plain_without_override():
     assert _row_text(job) == "Bayan.mp3  —  Queued"
 
 
+def test_row_text_shows_paused_instead_of_transcribing():
+    """Regression test for a real reported bug: pausing left the row stuck
+    on "Transcribing..." since job.status stays RUNNING throughout a pause
+    (see app.core.control.JobControl - pausing blocks the worker thread, it
+    doesn't change status) - is_paused is what the UI actually checks now."""
+    job = TranscriptionJob(source_path=Path("Bayan.mp3"), status=JobStatus.RUNNING, is_paused=True)
+    assert "Paused" in _row_text(job)
+    assert "Transcribing" not in _row_text(job)
+
+
+def test_row_text_shows_transcribing_when_running_and_not_paused():
+    job = TranscriptionJob(source_path=Path("Bayan.mp3"), status=JobStatus.RUNNING, is_paused=False)
+    assert "Transcribing" in _row_text(job)
+
+
 def test_context_menu_label_differs_for_done_vs_queued(qapp):
     panel = FileQueuePanel()
     done_job = TranscriptionJob(source_path=Path("a.mp3"), status=JobStatus.DONE, output_folder=Path("/out/a"))

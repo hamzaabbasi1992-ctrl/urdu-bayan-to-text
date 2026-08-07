@@ -38,11 +38,17 @@ _STATUS_LABELS = {
 }
 
 
+def _status_label(job: TranscriptionJob) -> str:
+    if job.status == JobStatus.RUNNING and job.is_paused:
+        return "Paused"
+    return _STATUS_LABELS[job.status]
+
+
 def _row_text(job: TranscriptionJob) -> str:
     if job.output_name_override:
-        label = f"✎ {job.output_name_override}  (from {job.source_path.name})  —  {_STATUS_LABELS[job.status]}"
+        label = f"✎ {job.output_name_override}  (from {job.source_path.name})  —  {_status_label(job)}"
     else:
-        label = f"{job.source_path.name}  —  {_STATUS_LABELS[job.status]}"
+        label = f"{job.source_path.name}  —  {_status_label(job)}"
     if job.status == JobStatus.ERROR and job.error_message:
         label += f"  ({job.error_message})"
     elif job.status == JobStatus.RUNNING and job.duration_seconds:
@@ -92,6 +98,8 @@ class FileQueuePanel(QWidget):
         remove_btn.clicked.connect(self._remove_selected)
         clear_btn.clicked.connect(self.clear_requested)
 
+        remove_btn.setToolTip("Ctrl+click or Shift+click to select multiple files first.")
+
         button_row = QHBoxLayout()
         button_row.addWidget(add_files_btn)
         button_row.addWidget(add_folder_btn)
@@ -104,9 +112,13 @@ class FileQueuePanel(QWidget):
         self._list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._list.customContextMenuRequested.connect(self._show_context_menu)
 
+        selection_hint = QLabel("Tip: Ctrl+click or Shift+click to select multiple files, then Remove Selected.")
+        selection_hint.setStyleSheet("color: #9a9c9f;")
+
         layout = QVBoxLayout(self)
         layout.addWidget(self._drop_label)
         layout.addLayout(button_row)
+        layout.addWidget(selection_hint)
         layout.addWidget(self._list)
 
     # --- drag & drop -----------------------------------------------------

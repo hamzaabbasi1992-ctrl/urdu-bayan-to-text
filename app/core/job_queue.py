@@ -21,11 +21,18 @@ from app.core.config import Settings
 from app.core.control import Cancelled, JobControl
 from app.core.exporters.output_layout import write_all_outputs
 from app.core.job import JobStatus, TranscriptionJob
-from app.core.models import Segment
+from app.core.models import Segment, TranscriptResult
 from app.core.system_check import memory_warning
-from app.core.transcription_engine import TranscriptionEngine
+from app.core.transcription_engine import TranscriptionEngine, build_params
 
 _LOGGER = logging.getLogger("urdu_bayan_transcriber.job_queue")
+
+# Stopping a file already this far in throws away real, substantial work if
+# treated as a plain cancel - past this point it's finalized as Done with
+# whatever was transcribed so far (via the same incremental checkpoint that
+# already backs resume) instead. Below it, a full re-run from scratch next
+# time is cheap enough that a resumable Cancelled is the better default.
+_STOP_KEEP_THRESHOLD = 0.5
 
 JobCallback = Callable[[TranscriptionJob], None]
 SegmentCallback = Callable[[TranscriptionJob, Segment], None]
@@ -138,9 +145,36 @@ class JobQueue:
                     job.output_folder,
                 )
             except Cancelled:
-                job.status = JobStatus.CANCELLED
                 job.finished_at = time.monotonic()
-                batch_logger.warning("Cancelled %s (checkpoint kept for resume)", job.source_path)
+                stopped_segments = self._checkpoints.get_resume_point(job.source_path, fingerprint)[0] if fingerprint else []
+                if job.progress_fraction >= _STOP_KEEP_THRESHOLD and stopped_segments:
+                    result = TranscriptResult(
+                        source_path=str(job.source_path),
+                        duration_seconds=job.duration_seconds or stopped_segments[-1].end,
+                        # Only known once transcribe_file returns normally -
+                        # not available here since it was interrupted before
+                        # that. Optional metadata, not needed to use the
+                        # (real, already-transcribed) text itself.
+                        detected_language=None,
+                        language_probability=None,
+                        segments=tuple(stopped_segments),
+                        params=build_params(settings),
+                    )
+                    job.result = result
+                    job.output_folder = write_all_outputs(result, output_root, job.output_name_override)
+                    job.status = JobStatus.DONE
+                    if fingerprint:
+                        self._checkpoints.clear(job.source_path)
+                    batch_logger.info(
+                        "Stopped %s at %.0f%% - finalized as Done with %d segment(s) transcribed so far -> %s",
+                        job.source_path, job.progress_fraction * 100, len(stopped_segments), job.output_folder,
+                    )
+                else:
+                    job.status = JobStatus.CANCELLED
+                    batch_logger.warning(
+                        "Stopped %s at %.0f%% - cancelled, checkpoint kept for resume",
+                        job.source_path, job.progress_fraction * 100,
+                    )
             except Exception as exc:  # noqa: BLE001 - one bad file must not abort the batch
                 job.status = JobStatus.ERROR
                 job.error_message = str(exc)
